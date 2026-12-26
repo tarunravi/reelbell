@@ -51,29 +51,198 @@ const openPlayer = (() => {
   const tracks=document.createElement('div')
   tracks.className='track-options'
   options.append(tracks)
+  function drawQuality(){
+    if(!current?.info)return
+    const auto=current.remote?'Auto':'Original'
+    const height=video.videoHeight || current.height || current.info.height || sourceHeight(current.entry)
+    const choices=playbackChoices(current,hls?.levels,height)
+    const fixed=current.remote && !hls && choices.size<=1
+    find('#quality-current').textContent=[height?height+'p':'',fixed?'Single resolution':''].filter(Boolean).join(' · ')
+    const list=find('#quality-list')
+    list.replaceChildren()
+    if(fixed){
+      const button=document.createElement('button')
+      button.textContent=height?height+'p':'Original'
+      button.disabled=true
+      button.setAttribute('aria-pressed','true')
+      list.append(button)
+      return
+    }
+    const selected=current.remote?current.quality:current.height
+    for(const value of [0,...[...choices.keys()].sort((a,b)=>b-a)]){
+      const button=document.createElement('button')
+      button.dataset.quality=value
+      button.textContent=value?value+'p':auto
+      button.setAttribute('aria-pressed',String(value===(choices.has(selected)?selected:0)))
+      list.append(button)
+    }
+  }
+  function selectQuality(value){
+    const {preferred}=current
+    const choices=playbackChoices(current,hls?.levels,video.videoHeight)
+    const choice=choices.get(value)
+    if(value && !choice)return
+    settings(false)
+    if(preferred.playback)preferred.playback.quality=value
+    if(!current.remote){
+      if(current.height===value)return
+      current.height=value
+      changeMode(current.encode)
+      return
+    }
+    current.quality=value
+    if(hls && (!value || choice?.level!=null)){
+      hls.autoLevelCapping=value?-1:current.cap
+      hls.currentLevel=value?choice.level:-1
+    }else{
+      const row=value?choice?.row:preferred.alternatives?.().find(item=>
+        item.entry.kind==='Stream' && item.language===preferred.source?.language)
+      if(row && row!==preferred.source)preferred.onSource(row,playerPosition(),video.paused)
+    }
+  }
+
   function drawTracks(){
-    const audio=current.info.audio||[], subs=current.info.subtitles||[]
-    languages.hidden=audio.length<2 && !subs.length
-    languages.classList.toggle('captioned',current.subtitle!=null)
+    const {preferred,entry,info,extra}=current
+    const audio=info.audio||[], subs=info.subtitles||[]
+    languages.hidden=false
+    languages.classList.toggle('captioned',current.subtitle!=null || extra!=null)
+    const active=tracks.contains(document.activeElement)?document.activeElement:null
     tracks.replaceChildren()
-    if(languages.hidden)return
-    function group(name,key,list){
-      const box=document.createElement('div'), title=document.createElement('strong')
+    function group(name){
+      const box=document.createElement('div'),title=document.createElement('strong')
       box.setAttribute('role','group')
       box.setAttribute('aria-label',name)
       title.textContent=name
       box.append(title)
-      for(const row of list){
-        const button=document.createElement('button')
-        button.textContent=row.label
-        button.dataset[key]=row.index??'off'
-        button.setAttribute('aria-pressed',String(current[key]===row.index))
-        box.append(button)
-      }
       tracks.append(box)
+      return box
     }
-    if(audio.length)group('Audio','audio',audio)
-    if(subs.length)group('Subtitles','subtitle',[{index:null,label:'Off'},...subs])
+    function option(box,key,index,label,pressed){
+      const button=document.createElement('button')
+      button.textContent=label
+      button.dataset[key]=index??'off'
+      if(pressed!=null)button.setAttribute('aria-pressed',String(pressed))
+      box.append(button)
+      if(active?.dataset[key]===button.dataset[key])button.focus({preventScroll:true})
+    }
+    function hint(box,text){
+      const p=document.createElement('p')
+      p.textContent=text
+      box.append(p)
+    }
+    if(audio.length){
+      const box=group('Audio')
+      for(const row of audio)option(box,'audio',row.index,row.label,current.audio===row.index)
+    }
+    const versions=new Map()
+    for(const row of preferred.alternatives?.()||[]){
+      if(row.language && (!versions.has(row.language) || row===preferred.source))
+        versions.set(row.language,row)
+    }
+    if(versions.size>1){
+      const box=group('Versions')
+      for(const row of versions.values())option(box,'version',choiceKey(row),versionLabel(row.language),row===preferred.source)
+    }
+    const box=group('Subtitles')
+    if(overlaid(entry))hint(box,'Portuguese subtitles in the picture stay visible. Added subtitles appear at the top.')
+    option(box,'subtitle',null,'Off',current.subtitle==null && extra==null)
+    for(const row of subs)option(box,'subtitle',row.index,row.label,current.subtitle===row.index && extra==null)
+    current.extras.forEach((row,i)=>option(box,'extra',i,row.label,extra===i))
+    if(current.files.imported)option(box,'extra','file',current.files.imported.label,extra==='file')
+    if(current.searching)hint(box,'Looking for English subtitles…')
+    else if(!subs.some(isEnglishTrack) && !current.extras.length)hint(box,'No separate English track found.')
+    option(box,'import',1,'Add a subtitle file…')
+  }
+  const overlaid=entry=>entry.language==='Sub · PT'
+  function clearExtra(){
+    const el=video.querySelector('track[data-extra]')
+    if(!el)return
+    el.onload=el.onerror=null
+    el.track.mode='disabled'
+    if(el.src.startsWith('blob:'))URL.revokeObjectURL(el.src)
+    el.remove()
+  }
+  function attachExtra(){
+    clearExtra()
+    const row=current.extra==='file'?current.files.imported:current.extras[current.extra]
+    if(!row)return
+    const el=document.createElement('track')
+    el.dataset.extra=current.extra
+    el.kind='subtitles'
+    el.label=row.label
+    el.srclang=row.language
+    el.onerror=()=>{
+      if(el.parentNode!==video)return
+      const next=current.extra===0 && current.extras.length>1
+      clearExtra()
+      current.extra=null
+      if(next)return chooseExtra(1)
+      drawTracks()
+      note('Couldn’t load subtitles. Try another track.')
+    }
+    el.onload=()=>{
+      if(el.parentNode!==video)return
+      const cues=Array.from(el.track.cues||[])
+      if(!cues.length)return el.onerror()
+      for(const cue of cues){
+        if(cue.endTime<=current.offset)el.track.removeCue(cue)
+        else{
+          cue.startTime=Math.max(0,cue.startTime-current.offset)
+          cue.endTime-=current.offset
+          if(overlaid(current.entry))cue.line=1
+        }
+      }
+      el.track.mode='showing'
+    }
+    el.src=row.text?URL.createObjectURL(new Blob([row.text],{type:'text/vtt'})):row.url
+    video.append(el)
+    el.track.mode='hidden'
+  }
+  function chooseExtra(index){
+    current.extra=index
+    current.subtitle=null
+    if(current.remote)selectStreamTrack({subtitle:'off'})
+    else showSubtitles()
+    attachExtra()
+    drawTracks()
+  }
+  function importSubtitles(){
+    const session=current,input=document.createElement('input')
+    input.type='file'
+    input.accept='.vtt,.srt'
+    input.onchange=async()=>{
+      if(!input.files.length)return
+      try{
+        const file=await readSubtitleFile(input.files[0])
+        if(current!==session)return
+        session.files.imported=file
+        session.files.selectedFile=true
+        chooseExtra('file')
+      }catch(e){if(current===session)note(e.message)}
+    }
+    input.click()
+  }
+  function autoCaptions(){
+    const {preferences,entry,extras,files,info}=current
+    if(current.extra!=null || files.selectedFile || !extras.length || !info.duration)return
+    if(preferences.captionMode==='english' ||
+      (preferences.captionMode==='auto' && hasVersion(entry,'Sub') && current.subtitle==null)){
+      chooseExtra(extras[files.englishIndex]?files.englishIndex:preferredTiming(extras,info.duration))
+    }
+  }
+  async function lookupCaptions(session){
+    if(session.files.selectedFile && session.files.imported)chooseExtra('file')
+    if(!session.preferred.subtitles || session.info.subtitles?.some(isEnglishTrack))return
+    session.searching=true
+    drawTracks()
+    try{
+      const rows=await session.preferred.subtitles()
+      if(Array.isArray(rows))session.extras=rows.filter(row=>row?.language==='en' && /^\/subtitle\/[a-f0-9]{32}\.vtt$/.test(row.url))
+    }catch{/* The file picker remains available offline. */}
+    session.searching=false
+    if(current!==session || current.failed)return
+    autoCaptions()
+    drawTracks()
   }
   function showSubtitles(){
     for(const old of video.querySelectorAll('track')){
@@ -83,7 +252,7 @@ const openPlayer = (() => {
     syncSubtitles()
   }
   function syncSubtitles(){
-    if(current.hls || current.subtitle==null)return
+    if(current.remote || current.extra!=null || current.subtitle==null)return
     const at=position(),start=Math.floor(at/60)*60
     for(const old of video.querySelectorAll('track')){
       if(Number(old.dataset.at)<start || Number(old.dataset.at)>start+60){
@@ -148,7 +317,7 @@ const openPlayer = (() => {
       if(element.parentNode!==video)return
       failed.add(selected.index)
       const available=current.captions.filter(row=>!failed.has(row.index))
-      const next=available.find(row=>row.language===selected.language)||available[0]
+      const next=available.find(row=>row.language===selected.language)
       current.subtitle=next?.index??null
       loadSidecar(failed)
       drawTracks()
@@ -169,16 +338,16 @@ const openPlayer = (() => {
   }
   function streamTracks(){
     const rows=list=>Array.from(list||[],(track,index)=>({
-      index,label:track.name||track.label||track.lang||track.language||'Track '+(index+1)
+      index,language:track.lang||track.language,label:track.name||track.label||track.lang||track.language||'Track '+(index+1)
     }))
     const audio=hls?hls.audioTracks:video.audioTracks
-    const subs=hls?hls.subtitleTracks:video.textTracks
+    const subs=hls?hls.subtitleTracks:Array.from(video.textTracks).filter(track=>track!==video.querySelector('[data-extra]')?.track)
     current.info.audio=rows(audio)
     current.info.subtitles=current.captions||rows(subs)
     current.audio=hls?hls.audioTrack:Array.from(audio||[]).findIndex(t=>t.enabled)
     if(!current.captions){
       const sub=hls?hls.subtitleTrack:Array.from(subs).findIndex(t=>t.mode==='showing')
-      current.subtitle=sub<0?null:sub
+      current.subtitle=current.extra!=null || sub<0?null:sub
     }
     drawTracks()
   }
@@ -199,7 +368,22 @@ const openPlayer = (() => {
     streamTracks()
   }
   function selectTrack(button){
-    if(current.hls)selectStreamTrack(button.dataset)
+    const {version,extra,subtitle}=button.dataset
+    if(version){
+      const row=current.preferred.alternatives().find(row=>choiceKey(row)===version)
+      if(row)current.preferred.onSource(row,playerPosition(),video.paused)
+      return
+    }
+    if(subtitle!==undefined || extra!==undefined){
+      current.files.selectedFile=extra==='file'
+      current.files.englishIndex=extra!==undefined && extra!=='file'?Number(extra):null
+      current.preferences.captionMode=subtitle==='off'?'off':extra!==undefined?'english':'manual'
+      current.extra=null
+      clearExtra()
+    }
+    if(button.dataset.import)importSubtitles()
+    else if(extra!==undefined)chooseExtra(extra==='file'?'file':Number(extra))
+    else if(current.remote)selectStreamTrack(button.dataset)
     else if(button.dataset.audio!==undefined){
       const index=Number(button.dataset.audio)
       if(current.audio!==index){
@@ -247,6 +431,8 @@ const openPlayer = (() => {
     languages.setAttribute('aria-expanded',String(show && sound))
     if(show){
       hidePreview()
+      if(sound)drawTracks()
+      else drawQuality()
       options.scrollTop=0
       if(sound)tracks.querySelector('[aria-pressed=true]')?.focus({preventScroll:true})
     }
@@ -332,6 +518,7 @@ const openPlayer = (() => {
     hidePreview()
     // Detach the old listeners before cancelling a pending seek or play().
     events.abort()
+    clearExtra()
     clearSidecar()
     if(hls){
       const previous=hls
@@ -352,8 +539,8 @@ const openPlayer = (() => {
     old.load()
   }
   function remoteError(){
-    return current.hls?'The video stream couldn’t play. Check the VPN or try another source.':
-      'The stream couldn’t start. Check the VPN and use a direct MP4 link with seeking enabled.'
+    return 'This stream couldn’t start. Try again or choose another source.'
+
   }
   function loadPlaylist(id,at){
     if(!/^[a-f0-9]{32}$/.test(id))throw Error('Invalid stream')
@@ -388,15 +575,20 @@ const openPlayer = (() => {
       autoStartLoad:!limit,loader:StreamLoader,startPosition:at,renderTextTracksNatively:!current.captions
     })
     const types=Hls.Events
-    if(limit)hls.on(types.MANIFEST_PARSED,(_,data)=>{
+    hls.on(types.MANIFEST_PARSED,(_,data)=>{
       if(source!==video || !hls)return
       // Pin the initial variant before fetching fragments, then allow adaptive downshifts.
-      const cap=data.levels.findLastIndex(level=>level.height>0 && level.height<=limit)
-      if(cap>=0){
-        hls.autoLevelCapping=cap
-        hls.startLevel=cap
+      current.cap=data.levels.findLastIndex(level=>level.height>0 && level.height<=limit)
+      const manual=data.levels.findLastIndex(level=>level.height>0 && level.height===current.quality)
+      if(manual>=0){
+        hls.loadLevel=manual
+        hls.startLevel=manual
+      }else if(current.cap>=0){
+        hls.autoLevelCapping=current.cap
+        hls.startLevel=current.cap
       }
-      hls.startLoad(at)
+      if(limit)hls.startLoad(at)
+      if(!options.hidden)drawQuality()
     })
     hls.on(types.ERROR,(_,data)=>{if(data.fatal)fail()})
     hls.on(types.LEVEL_LOADED,(_,data)=>{if(data.details.live)fail()})
@@ -425,7 +617,7 @@ const openPlayer = (() => {
     current.failed=false
     if(autoplay)watchPlayback()
     const {entry,info,encode}=current
-    const direct=info.direct && !encode
+    const direct=info.direct && !encode && !current.height
     current.offset=direct?0:at
     current.pending=at
     current.direct=direct
@@ -462,7 +654,10 @@ const openPlayer = (() => {
       if(direct && at)video.currentTime=at
       video.playbackRate=speed
       current.pending=null
+      autoCaptions()
+      if(!options.hidden)drawQuality()
     })
+    listen('resize',()=>{if(!options.hidden)drawQuality()})
     listen('loadeddata',()=>{
       current.started=true
       lastWrite=Date.now()
@@ -513,6 +708,7 @@ const openPlayer = (() => {
     listen('seeked',()=>{if(video.paused)save()})
     listen('progress',()=>{if(!dragging)drawTime(position())})
     const params='?start='+at+(encode||at>0?'&encode=1':'')+(current.audio==null?'':'&audio='+current.audio)
+      +(current.height?'&height='+current.height:'')
     if(current.hls){
       try{loadPlaylist(entry.id,at)}
       catch{return error(remoteError())}
@@ -524,8 +720,10 @@ const openPlayer = (() => {
       if(direct || current.remote || !webkit ||
         !attachFragments(video,path,info.audio?.length,info.duration-at,events.signal,
           ()=>error('Playback interrupted. Try again or switch to compatibility mode.')))video.src=path
-      if(current.subtitle!=null)showSubtitles()
+      if(current.captions)loadSidecar()
+      else if(current.subtitle!=null)showSubtitles()
     }
+    if(current.extra!=null)attachExtra()
     if(autoplay)play()
   }
   async function open(entry, start=0, preferred={}) {
@@ -536,13 +734,19 @@ const openPlayer = (() => {
     firstTap=false
     modal.close()
     const session=current={entry,start,preferred,inline,encode:false,remote:entry.kind==='Stream'}
+    session.files=preferred.session||{}
+    session.preferences=preferred.playback||{captionMode:'auto'}
+    session.quality=session.preferences.quality||0
+    session.height=0
+    session.cap=-1
+    session.extras=[]
     session.hls=session.remote && entry.hls===true
     if(inline && theater.parentNode!==stage)stage.replaceChildren(theater)
     theater.classList.toggle('inline-player',inline)
     control('back').hidden=inline
     const episode=/^S(\d+)E(\d+)$/i.exec(entry.episode)
     const subtitle=episode?'Season '+Number(episode[1])+'  ·  Episode '+Number(episode[2]):[entry.kind,entry.year].filter(Boolean).join('  ·  ')
-    find('.playing-title small').textContent=session.remote?'Streaming · VPN':subtitle
+    find('.playing-title small').textContent=session.remote&&!episode?'Streaming':subtitle
     find('#now-playing').textContent=entry.title
     const next=!inline && episode && items.find(row=>{
       if(row.title!==entry.title || row.kind!==entry.kind || row.year!==entry.year)return false
@@ -576,13 +780,15 @@ const openPlayer = (() => {
     try{
       if(session.remote){
         session.info={direct:true,duration:0}
-        if(session.hls && Array.isArray(entry.captions) && entry.captions.length){
+        if(Array.isArray(entry.captions) && entry.captions.length){
           session.captions=entry.captions.map(({language,label},index)=>({language,label,index}))
           session.info.subtitles=session.captions
-          const english=session.captions.find(row=>/^eng?(?:[-_]|$)/i.test(row.language)||/^english\b/i.test(row.label))
-          session.subtitle=entry.language==='Sub'?english?.index??0:null
+          const english=session.captions.find(isEnglishTrack)
+          const mode=session.preferences.captionMode
+          session.subtitle=(mode==='english'||(mode==='auto'&&hasVersion(entry,'Sub')))?english?.index??null:null
         }
-        load(start,true)
+        load(start,!preferred.paused)
+        lookupCaptions(session)
         return
       }
       const info=await api('probe/'+entry.id)
@@ -593,7 +799,10 @@ const openPlayer = (() => {
         (language && language!=='und' && row.language===language))?.index
       session.audio=pick(info.audio,preferred.audio,preferred.audioLanguage)??info.defaultAudio
       session.subtitle=pick(info.subtitles,preferred.subtitle,preferred.subtitleLanguage)??null
-      load(start>=info.duration?0:target(start),true)
+      if(session.preferences.captionMode==='off')session.subtitle=null
+      if([360,480,720,1080].includes(session.quality) && session.quality<info.height)session.height=session.quality
+      load(start>=info.duration?0:target(start),!preferred.paused)
+      lookupCaptions(session)
     }catch{
       if(current===session && theater.open)error('Can’t open this title. Check that the file is still in your library.')
     }
@@ -737,7 +946,8 @@ const openPlayer = (() => {
     }
     if(button){
       clearTimeout(clickTimer)
-      if(tracks.contains(button))selectTrack(button)
+      if(button.dataset.quality!==undefined)selectQuality(Number(button.dataset.quality))
+      else if(tracks.contains(button))selectTrack(button)
       else if(button.dataset.rate)setSpeed(Number(button.dataset.rate))
       else if(button.dataset.cmd==='back' || current?.info || button.dataset.cmd==='retry')actions[button.dataset.cmd]()
     }else if(ev.target===video && failure.hidden){

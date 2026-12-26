@@ -44,10 +44,10 @@ function streaming(){
       <div>
         <div class="byline"><small>Watch online</small><span id="stream-vpn" role="status">${statusPill('Checking VPN','pending')}</span></div>
         <h1>Online video</h1>
-        <p>Match streaming indexes, feeds and MP4 links to titles over your home VPN.</p>
+        <p>Match streaming indexes, feeds and MP4 links to titles.</p>
       </div>
       <div class="actions">
-        <button data-stream="sample" title="Play a short flower video from MDN through the VPN">Test playback</button>
+        <button data-stream="sample" title="Test the player with a short video">Test playback</button>
         <button class="primary" data-stream="add" aria-controls="stream-add" aria-expanded="false">＋ Add stream</button>
       </div>
     </div>
@@ -65,7 +65,7 @@ function streaming(){
     <div class="stream-sites">
       <div class="heading">
         <div><h2>Streaming sites</h2>
-          <p>Check pages over the home VPN. A response doesn’t guarantee playback. Opening a copied address uses your browser’s connection.</p>
+          <p>Check which sites respond. Playback availability depends on the title.</p>
         </div>
         <div class="actions">
           <input id="site-filter" type="search" aria-label="Filter streaming sites" placeholder="Filter sites" autocomplete="off">
@@ -137,7 +137,7 @@ async function initStreaming(){
   }
   async function checkSites(run){
     check.disabled=true
-    if(run)report.textContent='Checking sites over the VPN…'
+    if(run)report.textContent='Checking sites…'
     try{
       streamReport(root,await api(run?'stream_check':'stream_status',run?{}:undefined))
     }catch(e){
@@ -170,7 +170,7 @@ async function initStreaming(){
     const b=ev.target.closest('[data-stream]')
     if(!b||b.disabled)return
     const action=b.dataset.stream
-    if(action==='sample')return openPlayer({id:'sample',kind:'Stream',title:'VPN test · MDN flower clip',episode:''},0)
+    if(action==='sample')return openPlayer({id:'sample',kind:'Stream',title:'Playback test · MDN flower clip',episode:''},0)
     if(action==='check')return checkSites(true)
     if(action==='copy'){
       const address=b.closest('.stream-site').querySelector('.site-address')

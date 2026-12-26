@@ -217,3 +217,12 @@ html:has(#theater[open]:not(.inline-player)){overflow:hidden}
   .inline-player .screen .row .total,.inline-player .preview img{display:none}
   .inline-player .screen:not(:fullscreen) #options{bottom:44px;max-height:calc(100cqh - 54px)}
 }
+
+.quality-picker>div:first-child{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+#quality-current,.track-options p{color:var(--soft);font-size:13px;line-height:1.45}
+#quality-list{display:flex;flex-wrap:wrap;gap:5px;margin:10px 0 14px;border-bottom:1px solid #ffffff21;padding-bottom:12px}
+#quality-list:empty{padding-bottom:0}
+#quality-list button{flex:1 0 60px;background:#ffffff0c;font-variant-numeric:tabular-nums}
+#quality-list [aria-pressed=true]{background:var(--gold);color:black}
+.track-options p{margin:0 10px 8px}
+#options .track-options [data-import]{color:var(--gold)}

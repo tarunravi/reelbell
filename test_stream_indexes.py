@@ -34,6 +34,26 @@ class IndexTests(unittest.TestCase):
         self.streams = Streams(self.store, self.read)
         self.addCleanup(self.streams.indexes.pool.shutdown)
 
+    def test_mp4_same_origin_captions(self):
+        self.streams.add(SOURCE)
+        track = {"url": "https://cdn.invalid/film.vtt", "lang": "en"}
+        self.read.return_value = data({"streams": [{"url": URL, "subtitles": [track]}]})
+        item, = self.streams.index_items(MOVIE)
+        self.assertEqual(item["captions"][0]["label"], "English")
+        self.assertEqual(self.streams.indexes.caption(item["id"], 0), track["url"])
+
+    def test_empty_result_expires_early(self):
+        self.streams.add(SOURCE)
+        self.read.return_value = data({"streams": []})
+        self.assertFalse(self.streams.index_items(MOVIE))
+        self.read.return_value = data(RESULT)
+        self.assertFalse(self.streams.index_items(MOVIE))
+        with self.streams.lock:
+            target, = self.streams.indexes.cache
+            start, choices = self.streams.indexes.cache[target]
+            self.streams.indexes.cache[target] = (start - 9, choices)
+        self.assertEqual(len(self.streams.index_items(MOVIE)), 1)
+
     def test_private_same_origin_captions(self):
         source = self.streams.add(SOURCE)
         url = "https://cdn.invalid/episode.m3u8"

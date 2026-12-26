@@ -27,9 +27,10 @@ function leaveWatch(){
 function showTitle(r,episode){
   if(!r)return
   const search=$('#find input')?.value.trim()
-  if(search)history.replaceState(null,'','#search?'+new URLSearchParams({q:search}))
+  if(search)history.replaceState(null,'',searchHash(search))
   const params=new URLSearchParams({q:r.title,show:r.id})
   if(search)params.set('from',search)
+  if(search&&searchKind()!=='all')params.set('type',searchKind())
   if(episode)params.set('ep',episode)
   location.hash='watch?'+params
 }
@@ -71,7 +72,7 @@ async function startWatch(ticket){
     }
     document.title=r.title+' · Cuehouse'
     const localEpisode=/^S(\d+)E(\d+)$/i.exec(entry?.episode)
-    watch={r,params:p,language:'',autoNext:false}
+    watch={r,params:p,language:'',quality:0,captionMode:'auto',autoNext:false}
     displaySeason(Number(p.get('s')||localEpisode?.[1]||-1),Number(p.get('ep')||localEpisode?.[2]))
     if(page()==='watch')related(watch)
     if(typeof r.id==='number'&&serial(r)){
@@ -135,7 +136,7 @@ function displaySeason(number,preferred){
     w.ep=ep
     return renderTitle(w)
   }
-  const back=params.get('from')?'#search?'+new URLSearchParams({q:params.get('from')}):r.localId?'#library':'#home'
+  const back=params.get('from')?searchHash(params.get('from'),params.get('type')):r.localId?'#library':'#home'
   const sidebar=series?`<aside id="chapters">
     <div class="watch-heading"><h2>Episodes</h2><span>${episodes.length}</span></div>
     <div class="chapter-tools">
@@ -143,7 +144,7 @@ function displaySeason(number,preferred){
     `<label>Season <input id="choose-season" type="number" min="0" max="999" value="${season}" required></label>`}
     <input aria-label="Go to episode" type="number" min="1" max="9999" placeholder="Find #" id="ep-number">
     ${episodes.length>sliceSize?`<select aria-label="Episode range" id="ranges">${Array.from({length:Math.ceil(episodes.length/sliceSize)},(_,i)=>`<option value="${i}">${episodes[i*sliceSize]} – ${episodes[Math.min(episodes.length,(i+1)*sliceSize)-1]}</option>`).join('')}</select>`:''}
-    <select id="watch-preference" aria-label="Preferred version"><option value="">Auto · fastest</option><option>Sub</option><option>Dub</option></select>
+    <select id="watch-preference" aria-label="Preferred version"><option value="">Auto</option><option>Sub</option><option>Dub</option></select>
     </div><div id="episodes" role="group" aria-label="Episodes"></div>
     </aside>`:''
   teardownPlayer()
@@ -300,7 +301,7 @@ async function findLocal(s){
 }
 async function findOnline(s,refresh){
   s.checking=true
-  if(refresh){s.failed.clear();s.message='';renderSources(s)}
+  if(refresh){s.rechecking=false;clearTimeout(s.retryTimer);s.failed.clear();s.message='';renderSources(s)}
   const {r}=watch
   try{
     const {animeId,seriesYear,...selection}=s.spec
@@ -312,6 +313,13 @@ async function findOnline(s,refresh){
   }catch(e){s.message=e.message;s.online=[]}
   if(!isActive(s))return
   s.checking=false
+  // An empty response can be a cold or slow index. Leave manual controls
+  // available and retry once after the reader's five-second cooldown.
+  clearTimeout(s.retryTimer)
+  s.rechecking=!refresh&&r.id&&!s.online.some(row=>row.ok)&&!s.local.length&&state.streams?.sources?.some(row=>row.kind==='index')
+  if(s.rechecking)s.retryTimer=setTimeout(()=>{
+    if(isActive(s)&&!s.current&&!s.checking)findOnline(s,true)
+  },5200)
   renderSources(s)
 }
 const choiceKey=c=>c.entry.id+'-'+(c.language||'')
@@ -320,7 +328,12 @@ const usable=(s,c)=>c.ok&&!s.failed.has(c.entry.id)
 const hasVersion=(c,lang)=>(c.language||'').split(' · ')[0].split(' + ').includes(lang)
 function bestSource(s,lang=''){
   const available=sourcesFor(s).filter(c=>usable(s,c))
-  return available.find(c=>lang&&hasVersion(c,lang))||available[0]
+  const versions=available.filter(c=>lang?c.language===lang||hasVersion(c,lang):false)
+  const pool=versions.length?versions:available
+  const score=c=>(c.entry.kind!=='Stream'?100:0)+(c.language===lang&&lang?30:0)
+    +(c.captions?.some(isEnglishTrack)?12:0)+(hasVersion(c,'Sub')?4:0)
+    +(watch.quality&&c.quality===watch.quality+'p'?20:0)
+  return pool.slice().sort((a,b)=>score(b)-score(a))[0]
 }
 function updateSaveLink(s){
   const box=$('#download-choice')
@@ -339,7 +352,7 @@ function updateSaveLink(s){
   const name=[title,episode?episodeCode(season,episode):year,file.language,file.quality!=='Unknown'?file.quality:''].filter(Boolean).join(' ')
   link.download=(name.replace(/[^\p{L}\p{N} ._-]+/gu,' ').replace(/\s+/g,' ').slice(0,145).replace(/^[. ]+|[. ]+$/g,'')||'Cuehouse')+'.mp4'
   link.textContent='↓ Save MP4'
-  link.title=['Save to this device via VPN',file.source,file.language,file.quality].filter(Boolean).join(' · ')
+  link.title=['Save to this device',file.source,file.language,file.quality].filter(Boolean).join(' · ')
   box.prepend(link)
 }
 function renderSources(s){
@@ -352,10 +365,10 @@ function renderSources(s){
   const rows=sourcesFor(s)
   const box=$('#server-rows'),best=bestSource(s,watch.language)
   const categories=[...new Set(rows.map(c=>c.language||'Video'))]
-  box.innerHTML=categories.map(lang=>`<div class="server-line"><strong>${esc(lang)}</strong><div>
+  box.innerHTML=categories.map(lang=>`<div class="server-line"><strong>${esc(versionLabel(lang))}</strong><div>
     ${rows.filter(c=>(c.language||'Video')===lang).map(c=>{
       const failed=!usable(s,c)
-      const hint=failed?(c.error||'Playback failed'):c.ms!=null?'VPN · '+c.ms+' ms':'Local file'
+      const hint=failed?(c.error||'Playback failed'):c.ms!=null?'Response time · '+c.ms+' ms':'Local file'
       const label=[c.source,c.quality!=='Unknown'?c.quality:'',failed?'Unavailable':c.ms!=null?c.ms+' ms':''].filter(Boolean)
       return `<button data-source-key="${esc(choiceKey(c))}" title="${esc(hint)}" ${failed?'disabled':''} aria-pressed="${s.current===choiceKey(c)}">
         <span>${esc(label.shift())}</span>${label.length?`<em>${esc(label.join(' · '))}</em>`:''}</button>`
@@ -371,14 +384,14 @@ function renderSources(s){
     }
   }
   const status=$('.server-status')
-  status.textContent=s.status||(busy?'Checking video sources…':best?
-    (best.entry.kind==='Stream'?'Online playback uses the home VPN.':'Ready from your library.'):(s.message||'No playable source found.'))
+  status.textContent=s.status||(busy?'Checking video sources…':s.rechecking?'Retrying shortly…':best?
+    (best.entry.kind==='Stream'?'Ready to play.':'Ready from your library.'):(s.message||'No playable source found.'))
   if(!busy&&best&&watch.language&&!rows.some(c=>hasVersion(c,watch.language)&&usable(s,c))){
     status.append(' '+watch.language+' unavailable for this episode.')
   }
   if(!busy&&!s.online.some(row=>usable(s,row))){
-    if(!state.streams?.sources?.length||!best)status.insertAdjacentHTML('beforeend',' <a class="accent" href="#streaming">Add a streaming index</a>')
-    else if(s.message)status.append(' '+s.message)
+    if(!state.streams?.sources?.length)status.insertAdjacentHTML('beforeend',' <a class="accent" href="#streaming">Add a streaming index</a>')
+    else if(best&&s.message)status.append(' '+s.message)
   }
   if(s.retry){
     const replacement=bestSource(s,s.retry.language)
@@ -389,7 +402,7 @@ function renderSources(s){
   const prompt=$('#stage-prompt')
   if(!prompt)return
   if(!best||s.pending){
-    prompt.innerHTML=busy?'<span>Checking sources…</span>':'<strong>No playable source yet</strong><span>Check downloads below or add a streaming index.</span>'
+    prompt.innerHTML=busy?'<span>Checking sources…</span>':s.rechecking?'<span>Checking for more sources…</span>':'<strong>No stream available</strong><span>Recheck sources or see download options below.</span>'
     return
   }
   if(s.autoplay)return playSource(s,best,resume(best.entry))
@@ -399,8 +412,9 @@ function renderSources(s){
     <strong>${offset?'Resume at '+time(offset):'Play'} · ${esc(best.source)}</strong>`
   $('#play-best').onclick=()=>playSource(s,best,offset)
 }
-function playSource(s,c,start){
+function playSource(s,c,start,paused=false){
   if(!isActive(s))return
+  clearTimeout(s.retryTimer)
   s.current=choiceKey(c)
   s.retry=null
   s.autoplay=false
@@ -408,11 +422,24 @@ function playSource(s,c,start){
   renderSources(s)
   const next=s.next?()=>{if(isActive(s))chooseEpisode(s.next,true)}:undefined
   openPlayer(c.entry,start,{
-    audio:c.audio,subtitle:c.subtitle,onNext:next,
+    audio:c.audio,subtitle:c.subtitle,onNext:next,paused,
+    playback:watch,source:c,session:s,
+    alternatives:()=>isActive(s)?sourcesFor(s).filter(row=>usable(s,row)):[],
+    onSource:(row,at,paused)=>{
+      if(!isActive(s)||!usable(s,row))return
+      watch.language=['Sub','Dub'].find(lang=>hasVersion(row,lang))||''
+      if($('#watch-preference'))$('#watch-preference').value=watch.language
+      playSource(s,row,at,paused)
+    },
+    subtitles:watch.r.id?()=>{
+      const query={id:watch.r.id}
+      if(s.spec.episode)Object.assign(query,{season:s.spec.season,episode:s.spec.episode})
+      return s.subtitleLookup??=api('subtitles',query).catch(()=>[])
+    }:null,
     onEnded:()=>{if(watch?.autoNext)next?.()},
     onPlaying:()=>{
       if(!isActive(s))return
-      s.status=[c.entry.kind==='Stream'?'Streaming via VPN':'Playing',c.source,c.language].filter(Boolean).join(' · ')
+      s.status=['Playing',c.source,versionLabel(c.language)].filter(Boolean).join(' · ')
       s.failed.delete(c.entry.id)
       s.retry=null
       renderSources(s)

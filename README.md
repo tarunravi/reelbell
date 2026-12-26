@@ -31,6 +31,8 @@ ssh -N -L 127.0.0.1:19248:127.0.0.1:19248 your-server
 
 In the library, select **Play** or **Resume** to open the full-window player. Move the pointer or tap to reveal the controls. Hover or drag along the timeline to preview a local frame, then release to seek. The original frame fits the screen by default. **Playback settings** lets you crop to fill, adjust speed or switch to compatibility mode. The next numbered episode appears when it is in the same season and library. It only starts when selected.
 
+- **Playback settings → Quality** lists resolutions for the current audio version. Auto uses adaptive HLS when supported or a checked direct file. Local videos offer Original and smaller encodes down to 360p. Switching keeps your place and pause state.
+- **Audio and subtitles** includes available tracks and versions. For online titles without a separate English track, the player looks up the exact movie or episode ID on [TheSubtitleDB](https://github.com/thesubtitledb/subtitledb-stremio) through the VPN. It checks for timed English WebVTT and keeps up to two options in memory. Timing can differ between cuts. Sub versions prefer English when available. Captions printed into the picture cannot be removed. **Add a subtitle file** reads SRT or WebVTT in your browser without uploading it.
 - **Space** or **K** toggles playback. **J** and **L** skip ten seconds backward and forward.
 - **M** toggles sound. **F** or a double-click on the picture toggles fullscreen where supported. **Esc** backs out of settings, fullscreen or the player.
 - Playback progress is shared across devices. The preview worker reads one frame at a time from the local file and stores no thumbnails. If it is busy, the time remains visible. Seeking in a fragmented stream uses CPU encoding for an accurate start.
@@ -40,7 +42,7 @@ In the library, select **Play** or **Resume** to open the full-window player. Mo
 Open **Settings → Online video** to test the VPN with the [MDN flower sample](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/video). Use **Add stream** for sources you have permission to play.
 
 - **Direct MP4** and **RSS or Atom** use final HTTPS URLs with working byte ranges. Feed enclosures must point to MP4 files on the feed host. Name single episodes like `Orbit S02E08 Sub` and movies like `Orbit 2024`.
-- **Streaming index** accepts a public HTTPS Stremio-compatible address ending in `/manifest.json`. Up to six indexes can supply direct MP4 and on-demand HLS video. Opening a title sends its catalog ID and episode number to compatible indexes. AniList lookups may use the episode guide to match a Kitsu or IMDb ID. The app keeps resolved URLs in a short-lived private cache. No account cookies, special request headers, external player pages, torrents or DRM clients are supported by this path.
+- **Streaming index** accepts a public HTTPS Stremio-compatible address ending in `/manifest.json`. Up to six indexes can supply direct MP4 and on-demand HLS video. Opening a title sends its catalog ID and episode number to compatible indexes. AniList lookups may use the episode guide to match a Kitsu or IMDb ID. Movies can also use a TMDB ID. When needed, Cuehouse cross-checks a film’s TMDB to IMDb mapping with Wikidata and Cinemeta. The app keeps resolved URLs in a short-lived private cache. No account cookies, special request headers, external player pages, torrents or DRM clients are supported by this path.
 - The server checks up to 12 candidates, four at a time. It measures the MP4 opening range or HLS master and first variant over the VPN. **Recheck** repeats these checks. Browser playback remains the final test. An error or stall advances to another source at the same position when possible. A library copy takes priority. Opening a title never requests a download.
 - HLS uses the [bundled player](static/vendor/NOTICE.md) or native browser support. Playlists and optional WebVTT subtitle files must use the same public HTTPS host. Sub versions prefer English subtitles when offered. Use the player menu to switch tracks. The browser receives local media paths. A missing tunnel, an expired source, unsupported playlist features or a redirect can prevent playback. The library stays available offline.
 
@@ -52,7 +54,7 @@ The optional VPN reader runs separately from the app. Give it an accepted Unix s
 
 ## Search and play
 
-**Home** shows anime trending on AniList and movie and series rankings from Cinemeta. Results refresh every 15 minutes and cached lists can remain visible during brief outages. Search combines local results with poster matches from those catalogs. Online search terms, poster requests, episode guides from Ani.zip and rankings travel through the VPN.
+**Home** shows anime trending on AniList and movie and series rankings from Cinemeta. Results refresh every 15 minutes and cached lists can remain visible during brief outages. Ranking reflects popularity. Playback availability is checked when you open a title, with one automatic retry when an index returns no working sources. Search combines local results with poster matches from those catalogs. Filter by Anime, TV Shows or Movies. Online search terms, poster requests, episode guides from Ani.zip and rankings travel through the VPN.
 
 Select a poster for the watch page. The left column lists released episodes with a green dot on library copies. Use the number field to jump, the source buttons to switch versions and **Series info** for a full page with cast, synopsis, credits and a selectable episode guide. Movies have a similar **Movie info** page. Cast and portraits come from AniList, Cinemeta and [TVmaze](https://www.tvmaze.com/) when available. **Auto next** advances when an episode ends. **Expand** hides the sidebars. Use the player menu for available audio and text subtitles. Image subtitles are unsupported. Selecting a series in the library opens its information page.
 
@@ -111,6 +113,7 @@ GET /healthz checks the process and scan timestamp. GET /api/home contains local
 | search | query |
 | stream_anime, screen | query for catalog metadata |
 | episode_page | title and episode |
+| subtitles | catalog id, plus season and episode for a series |
 | seasons | series id from a recent screen lookup |
 | picks | title and either year or season and episode |
 | download | same fields as picks, submits a single ranked request |

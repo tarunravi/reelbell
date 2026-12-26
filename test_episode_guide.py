@@ -112,7 +112,7 @@ class GuideTests(unittest.TestCase):
 
     @patch("stream_client.read_feed")
     def test_missing_imdb_rejects_untrusted_input_before_search(self, feed):
-        for fields in (dict(type="MOVIE"), dict(type=None), dict(imdb_id=""), dict(imdb_id="bad"),
+        for fields in (dict(type="OVA"), dict(type=None), dict(imdb_id=""), dict(imdb_id="bad"),
                        dict(themoviedb_id=True), dict(themoviedb_id=None, thetvdb_id=None)):
             raw = television()
             raw["mappings"].update(fields)

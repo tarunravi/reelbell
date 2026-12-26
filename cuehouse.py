@@ -24,6 +24,7 @@ from requests_db import Requests, rank, integer
 from picks import find_releases
 from stream_choices import StreamChoices
 import episode_guide
+import subtitles
 
 
 def now():
@@ -458,6 +459,8 @@ class Cuehouse:
             return self.directory.screen(body.get("query"))
         if route == "trending":
             return self.directory.trending(body.get("kind"))
+        if route == "subtitles":
+            return subtitles.discover(body)
         if route == "episode_guide":
             return episode_guide.guide(body.get("id"))["episodes"]
         if route == "stream_choices":

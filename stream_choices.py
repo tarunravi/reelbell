@@ -116,7 +116,7 @@ def _probe(streams, ident):
         try:
             check_playlist(ident, address)
         except (OSError, ValueError, TypeError, Hold):
-            return dict(_status("Could not verify the HLS playlist. Check the VPN and source."), hls=True)
+            return dict(_status("This HLS playlist did not load. Try another source."), hls=True)
         return dict(_status(ms=max(1, round((time.monotonic() - started) * 1000))), hls=True)
     try:
         # The reader requires HTTP 206, video/mp4 and an exact Content-Range before sending data.
@@ -135,7 +135,7 @@ def _probe(streams, ident):
             return _status("The MP4 has no room for playback metadata. Choose a different source.")
         return _status(ms=max(1, round((time.monotonic() - started) * 1000)))
     except (OSError, ValueError, TypeError, Hold):
-        return _status("Check the VPN and make sure the source supports MP4 byte ranges.")
+        return _status("This source didn’t return a seekable MP4.")
 
 
 class StreamChoices:
@@ -170,7 +170,7 @@ class StreamChoices:
             try:
                 indexed = lookup(body)
             except (Hold, OSError):
-                warning = "Stream indexes didn’t respond. Check the VPN and retry."
+                warning = "Stream indexes didn’t respond. Try again shortly."
             seen = {item["id"] for item in matches}
             for item in indexed:
                 if item["id"] in seen:

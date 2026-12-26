@@ -18,7 +18,7 @@ MAX_RESULTS = 4
 MAX_LINKS = 256
 WAIT_SECONDS = 9
 IDLE_SECONDS = 600
-FAILED = "Stream indexes didn’t respond. Check the VPN and retry."
+FAILED = "Stream indexes didn’t respond. Try again shortly."
 MANIFEST = "Use a public HTTPS index address ending in /manifest.json without a query."
 
 
@@ -49,8 +49,12 @@ def _routes(data):
                 routes.add(kind)
         if "series" in types and "tt" in prefixes and ("idPrefixes" in resource or "idPrefixes" in data):
             routes.add("mapped-imdb")
-        for prefix in ("anilist", "kitsu"):
+        for prefix in ("anilist", "kitsu", "tmdb"):
             if prefix in prefixes or prefix + ":" in prefixes:
+                if "movie" in types:
+                    routes.add(prefix + "-movie")
+                if prefix == "tmdb":
+                    continue
                 for kind in ("series", "anime"):
                     if kind in types:
                         routes.add(prefix + "-" + kind)
@@ -67,7 +71,11 @@ def _selection(body):
         return
     imdb = re.fullmatch(r"tt[0-9]{7,10}", ident)
     if "season" not in body and "episode" not in body:
-        return ("movie", ident, "") if imdb else None
+        if imdb:
+            return "movie", ident, ""
+        if re.fullmatch(r"[1-9][0-9]{0,8}", ident):
+            return "anilist-movie", f"anilist:{ident}", ""
+        return
     season = integer(body.get("season"), 0, 999, "season")
     episode = integer(body.get("episode"), 1, 9999, "episode")
     label = f"S{season:02d}E{episode:02d}"
@@ -78,6 +86,8 @@ def _selection(body):
 
 
 def _resource(routes, kind):
+    if kind in ("anilist-movie", "kitsu-movie", "tmdb-movie"):
+        return "movie" if kind in routes else None
     if kind in ("anilist", "kitsu"):
         return next((k for k in ("series", "anime") if kind + "-" + k in routes), None)
     if kind == "mapped-imdb":
@@ -86,11 +96,23 @@ def _resource(routes, kind):
 
 
 def _alternatives(video, season, deadline):
-    _, ident, number = video.split(":")
+    _, ident, *numbers = video.split(":")
     try:
         mapping = episode_guide.guide(ident, timeout=max(0, deadline - time.monotonic()))
     except Hold:
         return []
+    if not numbers:
+        if not mapping.get("movie"):
+            return []
+        alternatives = []
+        if mapping["imdb"]:
+            alternatives.append(("movie", mapping["imdb"]))
+        if mapping["kitsu"]:
+            alternatives.append(("kitsu-movie", f"kitsu:{mapping['kitsu']}"))
+        if mapping["tmdb"]:
+            alternatives.append(("tmdb-movie", f"tmdb:{mapping['tmdb']}"))
+        return alternatives
+    number, = numbers
     episode = mapping["episodes"].get(number)
     if not episode or int(number) not in (episode["episode"], episode.get("absolute")):
         return []
@@ -158,7 +180,7 @@ def _captions(item):
     from media import LANGUAGES
     address = _address(item["url"])
     rows = item.get("subtitles")
-    if not address.path.lower().endswith(".m3u8") or not isinstance(rows, list):
+    if not isinstance(rows, list):
         return ()
     result = {}
     for row in rows[:32]:
@@ -234,7 +256,7 @@ class Indexes:
         self.links = {k: v for k, v in self.links.items() if v[0][0] != source}
 
     def _prune(self, now):
-        self.cache = {k: v for k, v in self.cache.items() if now - v[0] < (120 if v[1] is not None else 10)}
+        self.cache = {k: v for k, v in self.cache.items() if now - v[0] < (120 if v[1] else 8)}
         self.links = {k: v for k, v in self.links.items() if v[1] > now}
 
     def current(self):
@@ -301,7 +323,8 @@ class Indexes:
         queues = {source: [(kind, video)] for source in sources}
         attempted = {source: [] for source in sources}
         pending = {}
-        can_map = kind == "anilist"
+        alternate_kinds = {"anilist": ("kitsu", "mapped-imdb"),
+                           "anilist-movie": ("movie", "kitsu-movie", "tmdb-movie")}.get(kind, ())
         while queues and time.monotonic() < deadline:
             need_mapping = False
             with self.owner.lock:
@@ -332,15 +355,15 @@ class Indexes:
                             del queues[source]
                             break
                     else:
-                        if can_map and (_resource(row["routes"], "kitsu") or _resource(row["routes"], "mapped-imdb")):
+                        if any(_resource(row["routes"], k) for k in alternate_kinds):
                             need_mapping = True
                         else:
                             del queues[source]
             if need_mapping:
-                alternatives = _alternatives(video, body["season"], deadline)
+                alternatives = _alternatives(video, body.get("season"), deadline)
                 for queue in queues.values():
                     queue.extend(alternatives)
-                can_map = False
+                alternate_kinds = ()
             elif pending:
                 wait(pending.values(), timeout=max(0, deadline - time.monotonic()), return_when=FIRST_COMPLETED)
         ordered = sorted(sources, key=lambda s: sources[s]["name"].casefold())

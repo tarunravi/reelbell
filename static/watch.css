@@ -113,7 +113,7 @@
 #recheck{color:var(--soft);background:none;border-color:transparent;padding-inline:6px}
 .server-line{display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--edge);padding:11px 0}
 .server-line:last-child{border:0}
-.server-line strong{flex:0 0 50px;text-transform:uppercase;color:var(--soft);font-size:12px;letter-spacing:.08em;overflow-wrap:anywhere}
+.server-line strong{flex:0 0 104px;text-transform:uppercase;color:var(--soft);font-size:12px;letter-spacing:.08em;overflow-wrap:anywhere}
 .server-line>div{gap:8px;min-width:0}
 .server-line button{
   display:flex;align-items:center;flex-wrap:wrap;gap:3px 9px;
@@ -166,7 +166,7 @@
   #expand-watch{display:none}
   .expanded :is(#chapters,#related):not([hidden]){display:block}
   .step label{margin:0 2px}
-  .server-line strong{flex-basis:46px}
+  .server-line strong{flex-basis:82px;font-size:11px;letter-spacing:.02em}
   #ranking button{max-width:100%}
   .watch-title h1{font-size:19px}
   .watch-title #overview{font-size:13px;padding:6px 10px}

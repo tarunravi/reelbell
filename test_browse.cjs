@@ -16,6 +16,7 @@ module.exports=async function browse(browser,url){
       screen:[{id:'tt033',title:'North Tyne',format:'SERIES',year:2005},{id:'tt014',title:'Winter Night',year:2002,format:'MOVIE',poster:'/screen-cover/'+'b'.repeat(32)}],
       stream_anime:[anime,{...anime,id:203,title:'Winter Night',year:2022,status:'FINISHED'}],
       picks:[{title:'Winter Night S02E12 1080p',quality:'1080p',reason:'S02E12 · 1080p',source:'North',checkable:true,id:'first'}],
+      subtitles:[],
       title_info:{castCredit:'AniList',cast:[{name:'Nao West',role:'Kiri',photo:''}],studios:['Moonlight'],directors:['Mia East'],runtime:'25 min',country:'JP'},
       download:{id:'test',state:'transferring',message:'Sent to client'},episode_guide:{8:{season:2,episode:8,title:'A New Chapter'}},progress:{ok:true}}
     await page.route('**/*',async route=>{
@@ -29,6 +30,9 @@ module.exports=async function browse(browser,url){
         calls.push([key,body])
         if(key==='trending')return route.fulfill({json:[body.kind==='anime'?anime:replies.screen[body.kind==='movie'?1:0]]})
         if(key==='stream_choices'){
+          if(body.id==='tt014' && body.refresh){
+            return route.fulfill({json:{rows:[{source:'South',kind:'Stream',id:'b'.repeat(32),title:body.title,ms:40,ok:true,language:'Sub · PT',quality:'480p'}]}})
+          }
           const rows=body.episode===12?['North','South'].map((source,i)=>({source,kind:'Stream',title:body.title,episode:'S02E12',id:i?'b'.repeat(32):'north',ms:20+i*50,ok:true,language:'Sub',quality:'1080p'})):[]
           return route.fulfill({json:{rows}})
         }
@@ -66,7 +70,7 @@ module.exports=async function browse(browser,url){
     await page.keyboard.press('Escape')
     await page.click('#play-best')
     await page.waitForFunction(()=>document.querySelector('#watch-stage video')?.currentTime>.3)
-    await page.getByText('Streaming via VPN · South · Sub').waitFor()
+    await page.getByText('Playing · South · Sub').waitFor()
     assert.equal(await page.locator('[data-source-key]:disabled').count(),1)
     await page.waitForFunction(()=>document.querySelector('#watch-stage video')?.src.endsWith('/watch/'+'b'.repeat(32)))
     assert.equal(await page.locator('#save-video').getAttribute('href'),'/watch/'+'b'.repeat(32))
@@ -88,7 +92,7 @@ module.exports=async function browse(browser,url){
     assert.match(saved.headers()['content-disposition'],/^attachment;/)
     assert.equal((await saved.body()).length,100)
     await page.click('#advance')
-    await page.getByText('No playable source yet').waitFor()
+    await page.getByText('No stream available').waitFor()
     assert.equal(await page.locator('#watch-stage video').count(),0)
     await page.fill('#ep-number','12')
     await page.press('#ep-number','Enter')
@@ -112,9 +116,15 @@ module.exports=async function browse(browser,url){
     await page.waitForSelector('#episodes [data-ep="2"][aria-pressed=true]')
     assert.equal(await page.locator('#season-menu').inputValue(),'2')
     await page.click('.watch-title a')
+    home.streams.sources=[{kind:'index'}]
     await page.locator('[data-show=tt014]').click()
     await page.waitForSelector('#watch-stage')
     assert.equal(await page.locator('[data-ep]').count(),0)
+    await page.getByText('Checking for more sources…').waitFor()
+    await page.waitForSelector('#play-best')
+    assert.equal(await page.locator('.server-line strong').innerText().then(s=>s.toLowerCase()),'sub · portuguese')
+    assert.deepEqual(calls.filter(([key,q])=>key==='stream_choices' && q.id==='tt014').map(([,q])=>q.refresh),[false,true])
+    assert.equal(await page.locator('main').getByText(/VPN/).count(),0)
     await fit()
     await page.click('#overview')
     await page.waitForSelector('main .title-view')

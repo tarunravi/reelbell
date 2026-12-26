@@ -76,6 +76,10 @@ class Relay(TestCase):
         feed.return_value = b"WEBVTT\n\n00:00.000 --> 00:01.000\nHi\n"
         self.assertEqual(self.read("caption-1.vtt"), feed.return_value.decode())
         caption.assert_called_with(NAME, 1)
+        self.source.resolve.return_value = "https://video.invalid/show.mp4"
+        self.assertEqual(self.read("caption-1.vtt"), feed.return_value.decode())
+        with self.assertRaises(Hold):
+            self.read("master.m3u8")
 
     def test_fail_closed(self):
         for body in [b"<html/>", b"#EXTM3U\n#EXTINF:2,\n", b"#EXTM3U\n#EXT-X-CONTENT-STEERING:SERVER-URI=\"x\"\n",

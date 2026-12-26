@@ -201,7 +201,7 @@ function settings(){
     ['connections','Connections','Check the server, test qBittorrent or pair a TV','Device setup'],
     ['queue','Queue','Requests, progress and transfers',state.requests.length+' requests'],
     ['sources','Sources','Feeds and connection health',state.sources.filter(s=>s.enabled).length+' active'],
-    ['streaming','Online video','Stream links, VPN and site checks',(state.streams?.sources?.length||0)+' feeds']
+    ['streaming','Online video','Stream links and source checks',(state.streams?.sources?.length||0)+' feeds']
   ]
   return `<section class="settings-cards">${cards.map(([key,title,body,info])=>`<a href="#${key}">${settingsIcon(key)}<small>${esc(info)}</small><h2>${title}</h2><p>${body}</p></a>`).join('')}</section>`
 }
@@ -292,6 +292,7 @@ document.onsubmit=async ev=>{
   try{
     if(form.id==='find'){
       if(query.length<2)throw Error('Enter at least two characters.')
+      if(searchKind()!=='all')return searchNow()
       submit.textContent='Searching…'
       box.innerHTML=section('Searching your sources…','')
       const rows=await api('search',{query})

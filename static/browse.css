@@ -18,6 +18,10 @@
 #find input{font-size:clamp(17px,1.5vw,23px);padding-inline:6px;letter-spacing:-.02em}
 #find input::placeholder{color:#969eab}
 #find button{padding-inline:clamp(18px,2.6vw,46px);min-height:48px;border-radius:9px}
+#search-types{margin:18px 0 6px}
+#search-types button{font-weight:700;white-space:nowrap}
+#search-types button:not([aria-pressed=true]):hover{background:#ffffff20}
+#search-types button:focus-visible{outline-offset:2px}
 .find-meta{display:flex;justify-content:space-between;align-items:center;font-size:14px;gap:10px;color:var(--soft)}
 .find-meta button.plain{color:#ff907c;padding-inline:6px;flex:none}
 .find-meta button.plain:hover{color:#ffa291;text-decoration:underline;text-underline-offset:4px;background:transparent}
@@ -66,6 +70,9 @@
   .settings-nav .button{font-size:14px;padding:11px 9px}
 }
 @media(max-width:440px){
+  #search-types{display:grid;grid-template-columns:auto auto auto auto;gap:5px;margin-top:14px}
+  #search-types button{min-height:40px;padding:7px 3px;font-size:13px}
+
   #find svg{display:none}
   #find input{padding-left:8px}
 }

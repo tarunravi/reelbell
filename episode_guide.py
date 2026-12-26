@@ -1,4 +1,4 @@
-"""An episode guide for an exact AniList ID. Only the home VPN reader can fetch metadata."""
+"""Episode guides and film mappings for exact AniList IDs. Only the home VPN reader can fetch metadata."""
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from copy import deepcopy
 import html
@@ -7,7 +7,7 @@ import re
 import threading
 import time
 import unicodedata
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from services import Hold, require
 import stream_client
@@ -51,12 +51,36 @@ def _cinemeta(path):
     return json.loads(raw.decode("utf-8-sig"))
 
 
-def _series(row, title):
-    if not isinstance(row, dict) or row.get("type") != "series" or row.get("isAdult") or row.get("adult"):
+def _catalog_item(row, kind):
+    if not isinstance(row, dict) or row.get("type") != kind or row.get("isAdult") or row.get("adult"):
         return False
     genres = row.get("genres", [])
-    return (isinstance(genres, list) and not any(str(g).strip().casefold() == "adult" for g in genres)
-            and _title(row.get("name")).casefold() == title.casefold())
+    return isinstance(genres, list) and not any(str(g).strip().casefold() == "adult" for g in genres)
+
+
+def _series(row, title):
+    return _catalog_item(row, "series") and _title(row.get("name")).casefold() == title.casefold()
+
+
+def _film_imdb(tmdb, deadline):
+    # Localized film titles are unreliable search keys. Only the verified
+    # numeric TMDB ID is sent, and Cinemeta must confirm the reverse mapping.
+    if time.monotonic() >= deadline:
+        return
+    query = f'SELECT DISTINCT ?imdb WHERE {{ ?film wdt:P4947 "{tmdb}"; wdt:P345 ?imdb. }} LIMIT 2'
+    endpoint = "https://query.wikidata.org/sparql?" + urlencode({"format": "json", "query": query})
+    raw = stream_client.read_feed(endpoint, 16384)
+    require(isinstance(raw, bytes) and 0 < len(raw) <= 16384)
+    rows = json.loads(raw.decode("utf-8-sig"))["results"]["bindings"]
+    require(isinstance(rows, list) and len(rows) == 1)
+    field = rows[0]["imdb"]
+    ident = field["value"]
+    require(field["type"] == "literal" and isinstance(ident, str) and re.fullmatch(r"tt[0-9]{7,10}", ident))
+    if time.monotonic() >= deadline:
+        return
+    meta = _cinemeta("meta/movie/" + ident + ".json")["meta"]
+    require(_catalog_item(meta, "movie") and meta.get("id") == ident and _number(meta.get("moviedb_id")) == tmdb)
+    return ident
 
 
 def _verified_imdb(title, ids, deadline):
@@ -85,6 +109,19 @@ def _parse(raw, ident, *, deadline=None):
     imdb = mappings.get("imdb_id")
     if not isinstance(imdb, str) or not re.fullmatch(r"tt[0-9]{7,10}", imdb):
         imdb = None
+    if mappings.get("type") == "MOVIE":
+        # A film may carry a synthetic episode 1 in the provider response.
+        # It must never be treated as a season of a series.
+        tmdb = _number(mappings.get("themoviedb_id"))
+        result = dict(movie=True, episodes={}, imdb=imdb, kitsu=_number(mappings.get("kitsu_id")), tmdb=tmdb)
+        if deadline is not None and mappings.get("imdb_id") is None and tmdb:
+            with _lock:
+                _partial[ident] = result
+            try:
+                result = dict(result, imdb=_film_imdb(tmdb, deadline))
+            except Exception:
+                pass  # Direct Kitsu and TMDB film IDs still work independently.
+        return result
     episodes = {}
     for key, row in data["episodes"].items():
         number = _number(key, 9999)

@@ -13,6 +13,7 @@ import tv
 import core
 import hls_relay
 import stream_client
+import subtitles
 from cuehouse import Cuehouse
 from services import Hold, require
 
@@ -132,6 +133,9 @@ class Handler(BaseHTTPRequestHandler):
             hls = re.fullmatch(r"/hls/([0-9a-f]{32})/(master\.m3u8|caption-[0-9]{1,2}\.vtt|[0-9a-f]{32}\.(?:bin|m3u8))", path)
             if hls:
                 return hls_relay.serve(self, app.streams, hls[1], hls[2])
+            track = re.fullmatch(r"/subtitle/([0-9a-f]{32})\.vtt", path)
+            if track:
+                return self.send(subtitles.track(track[1]), "text/vtt; charset=utf-8")
             if path == "/watch/sample":
                 return stream_client.video(self, "https://developer.mozilla.org/shared-assets/videos/flower.mp4")
             remote = re.fullmatch(r"/watch/([0-9a-f]{32})", path)
@@ -178,14 +182,19 @@ class Handler(BaseHTTPRequestHandler):
                 if match[1] == "play":
                     require(info["direct"], "Use compatible streaming")
                     return self.direct(f, entry["size"])
-                params = urllib.parse.parse_qs(u.query)
+                params = urllib.parse.parse_qs(u.query, keep_blank_values=True)
                 start = float(params.get("start", [0])[0])
                 require(0 <= start <= info["duration"], "Invalid time")
                 audio = media.audio_index(info, params.get("audio"))
+                height = None
+                if "height" in params:
+                    require(params["height"] in (["360"], ["480"], ["720"], ["1080"]), "Invalid video height.")
+                    height = int(params["height"][0])
+                    require(height < (info.get("height") or 0), "Choose a smaller video size.")
                 # A rapid seek may reach us while the last encoder is being reaped.
                 require(media.SLOTS.acquire(timeout=0.2), "Both players are busy")
                 try:
-                    return self.stream(f, start, info["copy"] and "encode" not in params, audio)
+                    return self.stream(f, start, info["copy"] and "encode" not in params, audio, height)
                 finally:
                     media.SLOTS.release()
         except Hold as exc:
@@ -220,11 +229,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(chunk)
                 remaining -= len(chunk)
 
-    def stream(self, f, start, copy, audio):
+    def stream(self, f, start, copy, audio, height):
         self.headers_for(200, "video/mp4", None)
         if self.command == "HEAD":
             return
-        proc = media.stream(f, start, copy, audio)
+        proc = media.stream(f, start, copy, audio, height)
         try:
             # A seek can close the browser socket before FFmpeg emits even its
             # first fragment. Watch both descriptors so the next seek has a slot.

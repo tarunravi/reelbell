@@ -230,13 +230,18 @@ def inspect(entry, verify=False):
                     direct=family == "mov" and copy and audio in ([], ["aac"]))
 
 
-def stream(f, start, copy, audio=None):
+def stream(f, start, copy, audio=None, height=None):
     # Small fragments and a short lookahead get the first frames to the viewer
     # promptly without disabling B-frames or raising the stream bitrate sharply.
     cmd = ["ffmpeg", "-nostdin", "-filter_threads", "2", *source(f, start), "-map", "0:v:0",
            "-map", "0:a:0?" if audio is None else f"0:a:{audio}"]
-    cmd += (["-c:v", "copy"] if copy else
-            ["-vf", "scale=w='min(1920,iw)':h=-2,format=yuv420p", "-c:v", "libx264",
+    scale = "scale=w='min(1920,iw)':h=-2"
+    if height:
+        require(height in (360, 480, 720, 1080), "Invalid video height.")
+        scale = (f"scale=w='min(1920,iw)':h='min({height},ih)':"
+                 "force_original_aspect_ratio=decrease:force_divisible_by=2")
+    cmd += (["-c:v", "copy"] if copy and not height else
+            ["-vf", scale + ",format=yuv420p", "-c:v", "libx264",
              "-preset", "veryfast", "-threads", "3", "-rc-lookahead", "3", "-crf", "21", "-g", "48"])
     return subprocess.Popen(cmd + ["-c:a", "aac", "-ac", "2", "-movflags",
                             "frag_keyframe+empty_moov+default_base_moof", "-frag_duration",
