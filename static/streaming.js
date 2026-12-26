@@ -25,7 +25,7 @@ function streamCollection(){
     <details class="stream-manage">
       <summary>Manage stream sources · ${sources.length}</summary>
       ${sources.map(s=>`<div class="line" data-source="${esc(s.id)}">
-        <div><strong>${esc(s.name)}</strong><p>${s.kind==='feed'?esc(s.count)+(s.count===1?' video':' videos')+' · RSS or Atom':'Direct MP4'}</p>
+        <div><strong>${esc(s.name)}</strong><p>${s.kind==='feed'?esc(s.count)+(s.count===1?' video':' videos')+' · RSS or Atom':s.kind==='index'?'Streaming index · on demand':'Direct MP4'}</p>
           ${s.error?`<p class="warning">${esc(s.error)}</p>`:''}
         </div>
         <div class="actions">
@@ -44,7 +44,7 @@ function streaming(){
       <div>
         <div class="byline"><small>Watch online</small><span id="stream-vpn" role="status">${statusPill('Checking VPN','pending')}</span></div>
         <h1>Online video</h1>
-        <p>Play MP4 links and video feeds only through your home VPN.</p>
+        <p>Match streaming indexes, feeds and MP4 links to titles over your home VPN.</p>
       </div>
       <div class="actions">
         <button data-stream="sample" title="Play a short flower video from MDN through the VPN">Test playback</button>
@@ -54,10 +54,10 @@ function streaming(){
     <form id="stream-add" class="stack" autocomplete="off" hidden>
       <div class="pair">
         <label>Name<input required name="name" maxlength="64" placeholder="My films"></label>
-        <label>Format<select name="kind"><option value="video">Direct MP4 link</option><option value="feed">RSS or Atom video feed</option></select></label>
+        <label>Format<select name="kind"><option value="video">Direct MP4 link</option><option value="feed">RSS or Atom video feed</option><option value="index">Streaming index (Stremio)</option></select></label>
       </div>
       <label>HTTPS address<input name="url" required type="url" maxlength="4096" spellcheck="false" placeholder="https://…" autocomplete="off"></label>
-      <p class="hint">Use a link ending in .mp4 or a feed with MP4 files on the same host. Provider watch pages won’t play here.</p>
+      <p class="hint">Use a direct .mp4, a same-host MP4 feed or an HTTPS index ending in /manifest.json. Name episodes like “Orbit S01E02 Sub”. Indexes can return MP4 or HLS. They receive title IDs when you open the watch page.</p>
       <p class="feedback warning" role="alert"></p>
       <div class="actions"><button class="primary">Save stream</button><button type="button" data-stream="cancel">Cancel</button></div>
     </form>

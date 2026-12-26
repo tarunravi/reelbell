@@ -87,6 +87,8 @@ class Streams:
         self.read = read  # The caller supplies a VPN-only reader with public DNS checks and no redirects.
         self.lock = threading.Lock()
         self.refreshing = set()
+        from stream_indexes import Indexes
+        self.indexes = Indexes(self, FEED_LIMIT)
 
     def list(self):
         return [_summary(row) for row in self.store.all("streams").values()]
@@ -95,14 +97,25 @@ class Streams:
         return [dict(id=ident, title=item["title"], source=row["name"], kind="Stream", episode="", year="")
                 for row in self.store.all("streams").values() for ident, item in row["items"].items()]
 
+    def index_items(self, body):
+        return self.indexes.lookup(body)
+
+    def current_index_items(self):
+        return self.indexes.current()
+
     def resolve(self, ident):
         require(isinstance(ident, str), MISSING)
         for row in self.store.all("streams").values():
             if ident in row["items"]:
                 return row["items"][ident]["url"]
+        link = self.indexes.resolve(ident)
+        if link:
+            return link
         raise Hold("This video is no longer listed. Refresh your streams.")
 
     def _load(self, row):
+        if row["kind"] == "index":
+            return self.indexes.configure(row)
         if row["kind"] == "video":
             entries = {row["url"]: row["name"]}
         else:
@@ -119,6 +132,10 @@ class Streams:
     def _available(self, row):
         rows = self.store.all("streams")
         require(len(rows) < MAX_SOURCES, "Remove an unused stream source first.")
+        if row["kind"] == "index":
+            from stream_indexes import MAX_INDEXES
+            require(sum(r["kind"] == "index" for r in rows.values()) < MAX_INDEXES,
+                    "Remove an unused stream index first.")
         for source in rows.values():
             require(source["name"].casefold() != row["name"].casefold(), "Stream name already in use.")
             require(source["url"] != row["url"], "This stream has already been added.")
@@ -127,7 +144,7 @@ class Streams:
         name = _title(body.get("name"))
         kind, address = body.get("kind"), body.get("url")
         require(name and len(name) <= 64, "Choose a short name without credentials or URLs.")
-        require(kind in ("feed", "video"), "Choose a video feed or an MP4 link.")
+        require(kind in ("feed", "video", "index"), "Choose a video feed, stream index or MP4 link.")
         _address(address)
         if kind == "video":
             require(_mp4(address), "Use a direct HTTPS link ending in .mp4.")
@@ -154,6 +171,8 @@ class Streams:
             with self.lock:
                 require(ident in self.store.all("streams"), MISSING)
                 self.store.put("streams", ident, row)
+                if row["kind"] == "index" and not row["error"]:
+                    self.indexes.discard(ident)
             require(not row["error"], row["error"])
             return _summary(row)
         finally:
@@ -164,4 +183,5 @@ class Streams:
         with self.lock:
             require(isinstance(ident, str) and ident in self.store.all("streams"), MISSING)
             self.store.put("streams", ident, None)
+            self.indexes.discard(ident)
         return {"ok": True}

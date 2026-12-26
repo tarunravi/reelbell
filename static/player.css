@@ -1,5 +1,5 @@
 /* Cinema takes the whole viewport. Only the picture remains once the viewer settles. */
-html:has(#theater[open]){overflow:hidden}
+html:has(#theater[open]:not(.inline-player)){overflow:hidden}
 #theater{
   position:fixed;inset:0;margin:0;border:0;border-radius:0;background:#000;
   max-width:none;max-height:none;width:100%;height:100%;height:100dvh;overflow:hidden
@@ -166,4 +166,54 @@ html:has(#theater[open]){overflow:hidden}
 }
 @media(min-width:701px) and (max-width:960px){
   .row:has([data-cmd=languages]:not([hidden])) :is(.loudness,[data-cmd=next] span){display:none}
+}
+
+/* The same controls fit a watch page column or an immersive full-screen picture. */
+#theater.inline-player{
+  position:relative;inset:auto;width:100%;height:auto;aspect-ratio:16/9;
+  max-width:100%;border-radius:inherit
+}
+.inline-player .screen{container:watch-screen / size}
+.inline-player .screen:not(:fullscreen){
+  position:absolute;inset:0;--edge:clamp(12px,2vw,24px);--vertical:8px
+}
+.inline-player .screen:not(:fullscreen) .now{display:none}
+.inline-player .screen:not(:fullscreen) .chrome{background:linear-gradient(transparent 55%,#030507e8)}
+.inline-player .screen:not(:fullscreen) .timeline{height:28px;margin-bottom:0}
+.inline-player .screen:not(:fullscreen) .transport{position:static;gap:6px;margin:0}
+.inline-player .screen:not(:fullscreen) #options{bottom:54px;max-height:calc(100cqh - 72px)}
+.inline-player .screen:not(:fullscreen) .preview{--half:min(86px,21cqw)}
+.inline-player .screen:not(:fullscreen) .row{gap:4px}
+.inline-player .screen:not(:fullscreen) .deck:has(#options:not([hidden])) .timeline{visibility:hidden}
+@container watch-screen (max-width:850px){
+  .inline-player .screen :is(.loudness,[data-cmd=next] span,[data-cmd=pip]){display:none}
+  .inline-player .screen [data-cmd=next]{padding:0}
+}
+@container watch-screen (max-width:650px){
+  .inline-player .screen:not(:fullscreen) .center-play{display:none}
+  .inline-player .screen:not(:fullscreen) .transport{
+    position:absolute;inset:auto;left:50%;bottom:calc(55cqh - var(--vertical));translate:-50% 50%;
+    width:max-content;height:max-content;gap:clamp(12px,5cqw,30px)
+  }
+  .inline-player .screen .transport button{width:44px;height:44px;border-radius:50%;background:#06070980;backdrop-filter:blur(6px)}
+  .inline-player .transport [data-cmd=rewind]{order:-1}
+  .inline-player .screen .transport [data-cmd=toggle]{height:52px;width:52px;border:1px solid #ffffff40}
+  .inline-player .screen.busy .transport,.inline-player .deck:has(#options:not([hidden]),.preview:not([hidden])) .transport{visibility:hidden}
+  .inline-player .screen:not(:fullscreen) .row{gap:0;min-height:40px}
+  .inline-player .clock{margin-left:0;font-size:12px;gap:4px}
+  .inline-player .total:before{margin-right:4px}
+  .inline-player #options{padding:9px}
+  .inline-player #options .speeds button{font-size:12px;padding:0 1px}
+  .inline-player .screen:not(:fullscreen) .player-error{padding:12px;max-height:96%}
+  .inline-player .player-error strong{font:700 18px DM}
+  .inline-player .player-error p{font-size:14px;margin:4px 0}
+}
+@container watch-screen (max-width:390px){
+  .inline-player .screen:not(:fullscreen) .deck{bottom:3px;left:12px;right:12px}
+  .inline-player .screen:not(:fullscreen) .transport{bottom:58cqh}
+  .inline-player .screen:not(:fullscreen) .timeline{height:20px}
+  .inline-player .screen .row button{min-width:39px;min-height:39px}
+  .inline-player .screen .transport [data-cmd=toggle]{height:44px;width:44px}
+  .inline-player .screen .row .total,.inline-player .preview img{display:none}
+  .inline-player .screen:not(:fullscreen) #options{bottom:44px;max-height:calc(100cqh - 54px)}
 }

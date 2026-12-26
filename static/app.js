@@ -63,7 +63,7 @@ function home(){
     <div class="actions">${playButton(e)}${button(e.kind==='Series'?'Episodes & details':'More info','detail',e.id)}</div></div></section>`:
     `<section class="hero"><div class="copy"><small>Cuehouse</small><h1>${state.scanned?'Your library is empty':'Scanning your library…'}</h1>
     <p>Movies and series will appear here when the media folders are available.</p><div class="actions"><a class="button primary" href="#search">Search and request</a><a class="button" href="#sources">Check sources</a></div></div></section>`)+
-    rail('Continue watching',watching)+(alerts.length?section('From your follows',releases(alerts.slice(0,3)),'<a href="#discover">All releases →</a>'):'')+
+    rail('Continue watching',watching)+rankings()+(alerts.length?section('From your follows',releases(alerts.slice(0,3)),'<a href="#discover">All releases →</a>'):'')+
     rail('My list',items.filter(e=>state.saved[e.id]).sort((a,b)=>state.saved[b.id]-state.saved[a.id]))+rail('Recently added',unique(items))+rail('Movies',items.filter(e=>e.kind==='Movie'))+
     rail('Series',unique(items.filter(e=>e.kind==='Series')))+rail('Watch again',items.filter(e=>historyFor(e).done))
 }
@@ -78,7 +78,7 @@ function detail(e){
   const series=e.kind==='Series'
   const episodes=series?items.filter(r=>r.kind===e.kind&&r.title===e.title).sort((a,b)=>a.episode.localeCompare(b.episode,undefined,{numeric:true})):[]
   show(`<div class="banner">${image(e,true)}</div><div class="inside"><small>${esc(meta(e))}</small><h1>${esc(e.title)}</h1><p>${esc(e.overview)}</p>
-    <div class="actions">${playButton(e)}${resume(e)?button('Start over','restart',e.id):''}${button(state.saved[e.id]?'✓ In my list':'+ My list','save',e.id)}${button(historyFor(e).done?'Mark unwatched':'Mark watched','mark',e.id)}${series?button('Follow season','prefill',e.id):''}</div>
+    <div class="actions">${playButton(e)}${resume(e)?button('Start over','restart',e.id):''}${button(state.saved[e.id]?'✓ In my list':'+ My list','save',e.id)}${button(historyFor(e).done?'Mark unwatched':'Mark watched','mark',e.id)}${series?button('Episode player','watch-local',e.id)+button('Follow season','prefill',e.id):''}</div>
     ${episodes.map(r=>line(r.episode||r.title,historyFor(r).done?'Watched':bytes(r.size),playButton(r))).join('')}</div>`)
 }
 const requestStatus={
@@ -263,15 +263,18 @@ async function refresh(){
     if(selected)a.setAttribute('aria-current','page')
     else a.removeAttribute('aria-current')
   })
-  const screens={library,streaming,discover,queue,sources,search,settings}
+  leaveWatch()
+  const screens={library,streaming,discover,queue,sources,search,settings,watch:()=>'<section id="opening">Finding title…</section>'}
   main.innerHTML=(Object.hasOwn(settingsTabs,page())?settingsNav():'')+(Object.hasOwn(screens,page())?screens[page()]():home())
+  if(page()==='watch')startWatch(current).catch(fail)
+  if(page()==='home')startRankings()
   if(page()==='streaming')initStreaming().catch(fail)
   if($('#client')) client()
   if($('#find'))startSearch()
   if(!state.scanned&&page()==='home') setTimeout(()=>{if(current===view)refresh().catch(fail)},2000)
 }
 function fail(e){notify(e.message||'Please try again')}
-window.onhashchange=()=>{theater.close();modal.close();scrollTo(0,0);refresh().catch(fail)}
+window.onhashchange=()=>{leaveWatch();theater.close();modal.close();scrollTo(0,0);refresh().catch(fail)}
 window.addEventListener('keydown',event=>{
   if(event.key!=='/'||event.altKey||event.ctrlKey||event.metaKey||modal.open||theater.open||event.target.matches('input,select,textarea'))return
   event.preventDefault()
@@ -346,7 +349,8 @@ document.onclick=async ev=>{
         await api('save',{id,saved})
         state.saved[id]=saved?Date.now()/1000:null
         b.textContent=saved?'✓ In my list':'+ My list'
-        if(page()==='home'||page()==='library')main.innerHTML=page()==='home'?home():library()
+        if(page()==='home'){main.innerHTML=home();startRankings()}
+        if(page()==='library')main.innerHTML=library()
         break
       }
       case 'mark': {
@@ -357,6 +361,7 @@ document.onclick=async ev=>{
         if(page()==='search')local();else await refresh()
         break
       }
+      case 'watch-local': modal.close();location.hash='watch?library='+encodeURIComponent(id);break
       case 'prefill': {
         modal.close()
         history.replaceState(null,'','#discover');await refresh()
@@ -424,4 +429,4 @@ document.onclick=async ev=>{
   }catch(error){fail(error)}
   finally{b.disabled=false}
 }
-refresh().catch(fail)
+window.addEventListener('DOMContentLoaded',()=>refresh().catch(fail),{once:true})

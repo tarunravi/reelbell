@@ -201,20 +201,38 @@ def anime_row(item):
                 providers=[dict(name=k, count=v) for k, v in list(counts.items())[:8]])
 
 
-def anime(query):
-    require(isinstance(query, str) and 2 <= len(query.strip()) <= 120 and label(query) == query)
-    document = """query ($q: String!) {
-      Page(perPage: 10) { media(search: $q, type: ANIME, isAdult: false) {
-        id isAdult title { english romaji native } synonyms seasonYear startDate { year }
-        status format season episodes genres averageScore description(asHtml: false)
-        nextAiringEpisode { episode airingAt } coverImage { large } streamingEpisodes { site }
-      } }
-    }"""
-    body = json.dumps({"query": document, "variables": {"q": query.strip()}}).encode()
+RANKING_KINDS = ("anime", "movie", "series")
+RANKING_SIZE = 12
+ANIME_FIELDS = """
+    id isAdult title { english romaji native } synonyms seasonYear startDate { year }
+    status format season episodes genres averageScore description(asHtml: false)
+    nextAiringEpisode { episode airingAt } coverImage { large }
+"""
+
+
+def _anime_rows(query=None):
+    if query is None:
+        document = """query { Page(perPage: 16) {
+          media(sort: TRENDING_DESC, type: ANIME, isAdult: false) {
+        """ + ANIME_FIELDS + " } } }"
+        variables = {}
+    else:
+        document = """query ($q: String!) { Page(perPage: 10) {
+          media(search: $q, type: ANIME, isAdult: false) { streamingEpisodes { site }
+        """ + ANIME_FIELDS + " } } }"
+        variables = {"q": query}
+    body = json.dumps({"query": document, "variables": variables}).encode()
     with request("https://graphql.anilist.co/", body=body) as response:
         require(response.status == 200)
         results = json.loads(response.read(512 * 1024))["data"]["Page"]["media"]
-    rows = [row for item in results[:10] if (row := anime_row(item))]
+        require(isinstance(results, list))
+    limit = 16 if query is None else 10
+    return [row for item in results[:limit] if isinstance(item, dict) and (row := anime_row(item))]
+
+
+def anime(query):
+    require(isinstance(query, str) and 2 <= len(query.strip()) <= 120 and label(query) == query)
+    rows = _anime_rows(query.strip())
     # Keep direct title matches first, followed by the series before spinoffs.
     term = query.strip().casefold()
     return sorted(rows, key=lambda r: (term != r["title"].casefold(), r["format"] not in ("TV", "TV_SHORT")))
@@ -228,18 +246,23 @@ def screen_cover(ident):
     return _picture("https://images.metahub.space/poster/medium/" + ident + "/img")
 
 
-def _screen_matches(kind, query):
+def _screen_matches(kind, query=None):
     # Only title metadata. Ignore all supplied links, including artwork and playback URLs.
-    url = "https://v3-cinemeta.strem.io/catalog/" + kind + "/top/search=" + quote(query, safe="") + ".json"
+    require(kind in ("movie", "series"))
+    if query is None:
+        # The normal top endpoint redirects. Pin its final origin just like the poster reader.
+        url = "https://cinemeta-catalogs.strem.io/top/catalog/" + kind + "/top.json"
+    else:
+        url = "https://v3-cinemeta.strem.io/catalog/" + kind + "/top/search=" + quote(query, safe="") + ".json"
     try:
         with request(url, timeout=5) as response:
             require(response.status == 200 and response.headers.get_content_type() == "application/json")
-            matches = json.loads(response.read(1024 * 1024))["metas"]
+            matches = json.loads(response.read(2 * 1024 * 1024))["metas"]
             require(isinstance(matches, list))
     except (OSError, ValueError, KeyError, TypeError, Hold, http.client.HTTPException):
         return None
     rows = []
-    terms = re.findall(r"\w+", query.casefold())
+    terms = re.findall(r"\w+", (query or "").casefold())
     for item in matches[:24]:
         if not isinstance(item, dict) or item.get("type") != kind or item.get("isAdult"):
             continue
@@ -252,13 +275,33 @@ def _screen_matches(kind, query):
         # Avoid unrelated fuzzy suggestions for a multi-word title.
         if any(t not in title.casefold() and t != str(year) for t in terms):
             continue
+        genres = item.get("genres")
+        genres = [plain(g, 40) for g in genres[:8]] if isinstance(genres, list) else []
+        if "Adult" in genres:
+            continue
+        rating = str(item.get("imdbRating", ""))
+        score = round(float(rating) * 10) if re.fullmatch(r"(?:[0-9](?:\.[0-9])?|10(?:\.0)?)", rating) else None
         rows.append(dict(id=ident, title=title, aliases=[], poster="/screen-cover/" + key(ident),
-                         format=kind.upper(), year=year, status=None, season=None, score=None,
+                         format=kind.upper(), year=year, status=None, season=None, score=score,
                          episodes=None, aired=None, nextEpisode=None, nextAt=None, providers=[],
-                         genres=[], synopsis=plain(item.get("description"), 540)))
-        if len(rows) == 6:
+                         genres=genres, synopsis=plain(item.get("description"), 540)))
+        if query is not None and len(rows) == 6:
             break
     return rows
+
+
+def trending(kind):
+    require(kind in RANKING_KINDS)
+    rows = _anime_rows() if kind == "anime" else _screen_matches(kind)
+    # Preserve source order and keep the first entry for each title ID.
+    ranked = {}
+    for row in rows or []:
+        if row["poster"]:
+            ranked.setdefault(row["id"], row)
+        if len(ranked) == RANKING_SIZE:
+            break
+    require(ranked)
+    return list(ranked.values())
 
 
 def screen(query):
@@ -345,11 +388,10 @@ def serve(sock):
                 with ThreadPoolExecutor(max_workers=5) as pool:
                     sites = list(pool.map(check_site, sites))
             return send(sock, {"vpn": True, "sites": sites})
-        if op == "episode_page":
-            from watch_pages import episode_page
-            return send(sock, episode_page(payload["title"], payload["episode"]))
         if op == "anime":
             return send(sock, {"rows": anime(payload["query"])})
+        if op == "trending":
+            return send(sock, {"rows": trending(payload["kind"])})
         if op == "screen":
             return send(sock, {"rows": screen(payload["query"])})
         if op == "seasons":
@@ -363,10 +405,22 @@ def serve(sock):
             sent = True
             sock.sendall(data)
             return
-        require(op in ("feed", "video"))
+        require(op in ("feed", "video", "segment"))
         span = payload.get("span") if op == "video" else None
         require(span is None or RANGE.fullmatch(span))
         with request(payload["url"], span) as response:
+            if op == "segment":
+                require(response.status == 200 and response.getheader("Content-Encoding", "identity") == "identity")
+                require(response.headers.get_content_type() not in ("text/html", "application/json"))
+                limit = 32 * 1024**2
+                if response.length is not None:
+                    require(0 < response.length <= limit)
+                data = response.read(limit + 1)
+                require(0 < len(data) <= limit)
+                send(sock, {"size": len(data)})
+                sent = True
+                sock.sendall(data)
+                return
             if op == "feed":
                 require(response.status == 200 and response.getheader("Content-Encoding", "identity") == "identity")
                 data = response.read(FEED_LIMIT + 1)

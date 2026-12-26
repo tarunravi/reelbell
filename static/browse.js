@@ -7,7 +7,7 @@ const seasonOf=t=>Number((t.match(seasonPattern)||[]).slice(1).find(Boolean)||1)
 const episodeCode=(s,e)=>'S'+String(s).padStart(2,'0')+'E'+String(e).padStart(2,'0')
 const serial=r=>!['MOVIE','SPECIAL','MUSIC'].includes(r.format)
 const studio=new Map()
-let lookupTimer,lookupId=0,selectedShow=null
+let lookupTimer,lookupId=0
 function optionsFor(r){
   const season=seasonOf(r.title), title=seriesName(r.title)
   const local=items.filter(e=>normalized(e.title)===normalized(title)&&
@@ -109,131 +109,6 @@ function startSearch(){
   local()
 }
 
-function showTitle(r,preferred,seasonNumber){
-  const options=optionsFor(r)
-  const title=options.title
-  const active=r.seasons?.find(s=>s.season===seasonNumber)||r.seasons?.at(-1)
-  const season=active?.season??options.season
-  const local=active?items.filter(e=>e.kind==='Series'&&normalized(e.title)===normalized(title)&&Number(/^S(\d+)E/i.exec(e.episode)?.[1])===season):options.local
-  const numbers=local.map(e=>Number(/E(\d+)$/i.exec(e.episode)?.[1])||0)
-  const known=active||r.aired!=null||r.status==='FINISHED'&&r.episodes!=null
-  const count=active?.episodes.length??(known?r.aired??r.episodes:Math.max(1,...numbers))
-  const episodes=active?.episodes||Array.from({length:Math.min(count,9999)},(_,i)=>i+1)
-  const ep=episodes.includes(preferred)?preferred:episodes.at(-1)||0
-  selectedShow={r,title,season,local,ep,episodes}
-  const controls=serial(r)?`<div class="episode-heading">
-    <h2>Episodes</h2>
-    ${active?`<select aria-label="Season" id="season-menu">${r.seasons.map(s=>`<option value="${s.season}" ${s===active?'selected':''}>Season ${s.season}</option>`).join('')}</select>`:known?`<span>Season ${season}</span>`:''}
-    ${count>40?`<select aria-label="Episode range" id="ranges">${Array.from({length:Math.ceil(count/40)},(_,i)=>`<option value="${i}">${episodes[i*40]} – ${episodes[Math.min(count,(i+1)*40)-1]}</option>`).join('')}</select>`:''}
-    ${!known?`<label>Season <input id="choose-season" type="number" min="1" max="999" value="${season}"></label>
-      <label>Episode <input id="choose-ep" type="number" min="1" max="9999" value="${ep}"></label><button data-go-ep>Go</button>`:''}
-    </div><div id="episodes" role="group" aria-label="Episodes"></div>`:''
-  show(`<article class="title-view">
-    <div class="title-back">${artwork(r)}</div>
-    <div class="title-main"><div class="cover">${artwork(r)}</div><div>
-      <small>${esc(showInfo(r))}</small><h1>${esc(r.title)}</h1>
-      <div class="traits">${r.score?`<strong>★ ${(r.score/10).toFixed(1)}</strong>`:''}${(r.genres||[]).slice(0,4).map(g=>`<span>${esc(g)}</span>`).join('')}</div>
-      <p>${esc(r.synopsis)}</p>
-      ${r.nextAt&&r.nextEpisode?`<div class="premiere">Episode ${r.nextEpisode} · ${esc(date(r.nextAt))}</div>`:''}
-    </div></div>
-    <div class="watch-panel">${controls}<div id="watch-choice"></div></div>
-  </article>`)
-  if($('#ranges')){
-    $('#ranges').value=String(Math.floor(episodes.indexOf(ep)/40))
-    $('#ranges').onchange=()=>chooseEpisode(episodes[Number($('#ranges').value)*40])
-  }
-  if($('#season-menu'))$('#season-menu').onchange=()=>showTitle(r,null,Number($('#season-menu').value))
-  if(r.format==='SERIES'&&!r.seasons){
-    const panel=$('#watch-choice')
-    panel.innerHTML='<p>Finding episodes…</p>'
-    api('seasons',{id:r.id}).catch(()=>[]).then(rows=>{
-      if(!panel.isConnected||panel.dataset.chosen)return
-      r.seasons=rows
-      if(rows.length)showTitle(r,preferred,seasonNumber)
-      else chooseEpisode(ep)
-    })
-  }else chooseEpisode(ep)
-}
-function chooseEpisode(ep){
-  const s=selectedShow,{r,title,season,episodes}=s
-  s.ep=ep
-  const episode=serial(r)?episodeCode(season,ep):''
-  const choices=items.filter(e=>normalized(e.title)===normalized(title)&&
-    (serial(r)?e.kind==='Series'&&new RegExp('^S0*'+season+'E0*'+ep+'$','i').test(e.episode):s.local.includes(e)))
-  const key=normalized(title+' '+episode)
-  const streams=(state.streams?.items||[]).filter(e=>normalized(e.title)===key)
-  if($('#episodes')){
-    const start=Number($('#ranges')?.value||0)*40
-    $('#episodes').innerHTML=episodes.slice(start,start+40).map(n=>{
-      const local=s.local.find(e=>Number(/E(\d+)$/i.exec(e.episode)?.[1])===n&&Number(/^S(\d+)/i.exec(e.episode)?.[1])===season)
-      return `<button data-ep="${n}" aria-label="Episode ${n}${local?', in library':''}" aria-pressed="${n===ep}">${n}${local?'<i></i>':''}</button>`
-    }).join('')
-  }
-  const panel=$('#watch-choice')
-  panel.dataset.chosen='true'
-  if(!ep&&serial(r)){panel.innerHTML=empty('No episodes have aired yet.');return}
-  const spec=serial(r)?{title,season,episode:ep}:{title:r.title,year:r.year}
-  s.spec=spec
-  panel.innerHTML=`<div class="now-choice">
-    <div><small>${serial(r)?'Season '+season:'Movie'}</small><h2>${serial(r)?'Episode '+ep:esc(title)}</h2></div>
-    <div class="watch-actions">
-      ${choices.map(playButton).join('')}
-      ${streams.map(v=>`<button class="primary" data-stream="play" data-id="${esc(v.id)}">Play · ${esc(v.source)}</button>`).join('')}
-      <span id="online"></span>
-      ${choices.length?'':`<button id="best" disabled>Checking downloads…</button>`}
-    </div></div>
-    <div id="audio-options"></div><div id="online-status" role="status"></div>
-    <div id="ranking"></div>`
-  const online=$('#online'),ranking=$('#ranking'),best=$('#best')
-  if(choices.length)loadTracks(choices[0],$('#audio-options'))
-  if(serial(r)&&typeof r.id==='number'){
-    const onlineTitle=season===seasonOf(r.title)?r.title:title+' Season '+season
-    online.textContent='Checking stream…'
-    api('episode_page',{title:onlineTitle,episode:ep}).then(provider=>{
-      if(!online.isConnected)return
-      if(!provider.url){online.textContent=choices.length?'':'No verified stream';return}
-      online.innerHTML=`<button class="${choices.length?'':'primary'}">Watch on ${esc(provider.name)} ↗</button>`
-      online.querySelector('button').onclick=ev=>launchProvider(ev.currentTarget,provider)
-      $('#online-status').textContent='Opens a private window through the home VPN. Choose a server and language there.'
-    }).catch(()=>{online.textContent='Stream check unavailable'})
-  }
-  if(choices.length)return
-  const setRequest=()=>{
-    best.textContent='Request when available'
-    best.disabled=false
-    best.onclick=()=>sendBest(best,'request',{...spec,kind:serial(r)?'episode':'movie'})
-  }
-  api('picks',spec).then(rows=>{
-    if(!ranking.isConnected)return
-    if(!rows.length){
-      ranking.innerHTML='<p>No exact download available from your feeds.</p>'
-      setRequest()
-      return
-    }
-    const first=rows[0]
-    best.disabled=false
-    best.textContent='↓ Download'
-    best.onclick=()=>sendBest(best,'download',spec)
-    ranking.innerHTML=`<details class="pick-list"><summary>Listed by ${esc(first.source)} · ${esc(first.reason)} · ${rows.length} match${rows.length===1?'':'es'}</summary>
-      ${rows.map(releaseRow).join('')}</details>`
-  }).catch(e=>{
-    if(ranking.isConnected){ranking.innerHTML=`<p>${esc(e.message)}</p>`;setRequest()}
-  })
-}
-async function loadTracks(entry,box){
-  try{
-    const data=await api('probe/'+entry.id)
-    if(!box.isConnected)return
-    const select=(rows,name,off,initial)=>rows?.length?`<label>${name}<select aria-label="${name}">${off?'<option value="-1">Off</option>':''}${rows.map(t=>`<option value="${t.index}" ${initial===t.index?'selected':''}>${esc(t.label)}</option>`).join('')}</select></label>`:''
-    box.innerHTML=(data.width&&data.height?`<span class="soft">${data.width} × ${data.height}</span>`:'')+select(data.audio,'Audio',false,data.defaultAudio)+select(data.subtitles,'Subtitles',true,-1)
-    const play=box.parentNode.querySelector('[data-action=play]')
-    if(play)play.onclick=e=>{
-      e.stopPropagation()
-      const audio=box.querySelector('[aria-label=Audio]'),sub=box.querySelector('[aria-label=Subtitles]')
-      openPlayer(entry,resume(entry),{audio:audio?Number(audio.value):undefined,subtitle:sub?Number(sub.value):undefined})
-    }
-  }catch{}
-}
 async function sendBest(b,route,spec){
   b.disabled=true
   try{
@@ -243,27 +118,7 @@ async function sendBest(b,route,spec){
     else notify(result.message)
   }catch(e){b.disabled=false;fail(e)}
 }
-async function launchProvider(b,provider){
-  const status=$('#online-status')
-  b.disabled=true
-  status.textContent='Connecting to the private player…'
-  try{
-    const res=await fetch('http://127.0.0.1:19249/watch',{method:'POST',credentials:'omit',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:provider.url}),signal:AbortSignal.timeout(16000)})
-    const data=await res.json()
-    status.textContent=data.ok?'Player window opened. Press Play there.':data.error
-  }catch{status.textContent='Could not reach the Mac player. Check the Cuehouse helper and VPN.'}
-  finally{b.disabled=false}
-}
 document.addEventListener('click',e=>{
-  const b=e.target.closest('[data-show],[data-ep],[data-go-ep]')
-  if(!b)return
-  if(b.dataset.show)return showTitle(studio.get(b.dataset.show))
-  if(b.dataset.ep)return chooseEpisode(Number(b.dataset.ep))
-  if(!$('#choose-ep').reportValidity()||!$('#choose-season').reportValidity())return
-  const ep=Number($('#choose-ep').value)
-  const season=Number($('#choose-season').value)
-  if(!ep||!season)return
-  selectedShow.season=season
-  selectedShow.episodes=[]
-  chooseEpisode(ep)
+  const b=e.target.closest('[data-show]')
+  if(b)showTitle(studio.get(b.dataset.show))
 })

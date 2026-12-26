@@ -20,7 +20,8 @@ from sources import Sources
 from catalogs import ADAPTERS
 from requests_db import Requests, rank, integer
 from picks import rank_releases
-import stream_client
+from stream_choices import StreamChoices
+import episode_guide
 
 
 def now():
@@ -66,6 +67,7 @@ class Cuehouse:
         self.sources = Sources(self.store, adapters=ADAPTERS)
         self.streams = Streams(self.store, read_feed)
         self.directory = Directory(self.store)
+        self.stream_choices = StreamChoices(self.streams)
         self.q = Qbit()
         self.library = {}
         self.offers = {}
@@ -400,9 +402,12 @@ class Cuehouse:
             return self.directory.seasons(body.get("id"))
         if route == "screen":
             return self.directory.screen(body.get("query"))
-        if route == "episode_page":
-            with stream_client.channel("episode_page", title=body.get("title"), episode=body.get("episode")) as (result, _):
-                return result
+        if route == "trending":
+            return self.directory.trending(body.get("kind"))
+        if route == "episode_guide":
+            return episode_guide.guide(body.get("id"))["episodes"]
+        if route == "stream_choices":
+            return self.stream_choices.find(body)
         if route in ("picks", "download"):
             return self.picks(body, route == "download")
         if route == "search":

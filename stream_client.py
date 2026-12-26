@@ -7,7 +7,7 @@ import time
 from contextlib import contextmanager
 
 from services import Hold, require
-from vpn_stream import COVER_FILE, COVER_LIMIT, RANGE, SCREEN_ID
+from vpn_stream import COVER_FILE, COVER_LIMIT, RANGE, RANKING_KINDS, RANKING_SIZE, SCREEN_ID
 
 UNAVAILABLE = "The streaming VPN or provider is unavailable. Check the VPN and try again."
 
@@ -22,7 +22,7 @@ def channel(op, **params):
             sock.connect(path)
             sock.sendall(json.dumps({"op": op, **params}).encode() + b"\n")
             with sock.makefile("rb") as source:
-                meta = json.loads(source.readline(256 * 1024 if op == "anime" else 65536))
+                meta = json.loads(source.readline(256 * 1024 if op in ("anime", "trending") else 65536))
                 require(isinstance(meta, dict) and not meta.get("error"), UNAVAILABLE)
                 yield meta, source
         except (OSError, ValueError, KeyError, TypeError):
@@ -59,6 +59,7 @@ class Catalog:
         self.lock = threading.Lock()
         self.last_query = float("-inf")
         self.searches = {}
+        self.rankings = {}
 
     def search(self, query):
         require(isinstance(query, str) and 2 <= len(query.strip()) <= 120, "Enter a title.")
@@ -80,12 +81,17 @@ class Catalog:
                 del self.searches[next(iter(self.searches))]
         return rows
 
+    def known_rows(self):
+        # Caller holds the catalog lock. Searches and rankings expire independently.
+        for cache in (self.searches, self.rankings):
+            for _, rows in cache.values():
+                yield from rows
+
     def lookup(self, path):
         with self.lock:
-            for _, rows in self.searches.values():
-                for row in rows:
-                    if row.get("poster") == path:
-                        return row
+            for row in self.known_rows():
+                if row.get("poster") == path:
+                    return row
         raise Hold("Unknown cover.")
 
 
@@ -104,6 +110,8 @@ class Directory:
         self.check_lock = threading.Lock()
         self.anime_catalog = Catalog("anime")
         self.screen_catalog = Catalog("screen")
+        self.ranking_locks = {kind: threading.Lock() for kind in RANKING_KINDS}
+        self.retry_after = {}
 
     def status(self, check=False):
         try:
@@ -129,6 +137,30 @@ class Directory:
                 self.store.put("stream_directory", "last", cached)
             return dict(vpn=True, **cached)
 
+    def trending(self, kind):
+        require(kind in RANKING_KINDS, "Unknown ranking.")
+        catalog = self.anime_catalog if kind == "anime" else self.screen_catalog
+        # Serialize refreshes for the same list without blocking search or the other lists.
+        with self.ranking_locks[kind]:
+            now = time.monotonic()
+            with catalog.lock:
+                updated, rows = catalog.rankings.get(kind, (0, []))
+            if rows and now - updated < 900:
+                return rows
+            if now >= self.retry_after.get(kind, 0):
+                try:
+                    with channel("trending", kind=kind) as (meta, _):
+                        latest = meta["rows"]
+                        require(isinstance(latest, list) and 0 < len(latest) <= RANKING_SIZE)
+                except Hold:
+                    self.retry_after[kind] = time.monotonic() + 60
+                else:
+                    with catalog.lock:
+                        catalog.rankings[kind] = (time.monotonic(), latest)
+                    return latest
+            require(rows and now - updated < 86400, "Rankings are unavailable. Try again in a minute.")
+            return rows
+
     def anime(self, query):
         return self.anime_catalog.search(query)
 
@@ -149,7 +181,7 @@ class Directory:
         require(isinstance(ident, str) and SCREEN_ID.fullmatch(ident), "Invalid series.")
         with self.screen_catalog.lock:
             require(any(row.get("id") == ident and row.get("format") == "SERIES"
-                        for _, rows in self.screen_catalog.searches.values() for row in rows),
+                        for row in self.screen_catalog.known_rows()),
                     "Search for this series again.")
         with channel("seasons", ident=ident) as (meta, _):
             return meta["rows"]

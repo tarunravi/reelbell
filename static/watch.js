@@ -1,0 +1,391 @@
+'use strict'
+const charts={anime:'Top anime',series:'Top shows',movie:'Top movies'}
+const rankings=()=>Object.keys(charts).map(key=>`<div id="chart-${key}" class="chart"></div>`).join('')
+function startRankings(){
+  studio.clear()
+  for(const [kind,name] of Object.entries(charts)){
+    const slot=$('#chart-'+kind)
+    if(!slot)continue
+    slot.innerHTML=section(name,'<div class="chart-wait" role="status">Loading titles…</div>')
+    api('trending',{kind}).then(rows=>{
+      if(!slot.isConnected)return
+      for(const r of rows)studio.set(String(r.id),r)
+      slot.innerHTML=rows.length?section(name,`<div class="rail">${rows.map((r,i)=>`<div class="place"><span>${i+1}</span>${coverCard(r)}</div>`).join('')}</div>`):''
+    }).catch(()=>{if(slot.isConnected)slot.replaceChildren()})
+  }
+}
+
+let watch
+const sliceSize=40
+function leaveWatch(){
+  if(!watch)return
+  watch=null
+  teardownPlayer()
+}
+function showTitle(r,episode){
+  if(!r)return
+  const search=$('#find input')?.value.trim()
+  if(search)history.replaceState(null,'','#search?'+new URLSearchParams({q:search}))
+  const params=new URLSearchParams({q:r.title,show:r.id})
+  if(search)params.set('from',search)
+  if(episode)params.set('ep',episode)
+  location.hash='watch?'+params
+}
+function libraryShow(e){
+  const groups=new Map()
+  for(const row of items.filter(v=>v.kind==='Series'&&v.title===e.title)){
+    const match=/^S(\d+)E(\d+)$/i.exec(row.episode)
+    if(!match)continue
+    const season=Number(match[1])
+    if(!groups.has(season))groups.set(season,new Set())
+    groups.get(season).add(Number(match[2]))
+  }
+  const seasons=Array.from(groups,([season,eps])=>({season,episodes:[...eps].sort((a,b)=>a-b)})).sort((a,b)=>a.season-b.season)
+  return {title:e.title,format:'SERIES',year:e.year,genres:e.genres,synopsis:e.overview,localId:e.id,seasons}
+}
+async function startWatch(ticket){
+  const p=new URLSearchParams(location.hash.split('?')[1])
+  const id=p.get('show'),entry=item(p.get('library'))
+  const active=()=>ticket===view&&page()==='watch'
+  let r=entry?libraryShow(entry):studio.get(id)
+  try{
+    if(!r&&id){
+      const rows=await api(/^\d+$/.test(id)?'stream_anime':'screen',{query:p.get('q')})
+      if(!active())return
+      for(const row of rows)studio.set(String(row.id),row)
+      r=studio.get(id)
+    }
+    if(!r)throw Error('This title is no longer available. Search for it again.')
+    if(r.format==='SERIES'&&!r.seasons){
+      const rows=await api('seasons',{id:r.id}).catch(()=>[])
+      if(!active())return
+      if(rows.length)r.seasons=rows
+    }
+    const localEpisode=/^S(\d+)E(\d+)$/i.exec(entry?.episode)
+    watch={r,params:p,language:'',autoNext:false}
+    displaySeason(Number(p.get('s')||localEpisode?.[1]||-1),Number(p.get('ep')||localEpisode?.[2]))
+    related(watch)
+    if(typeof r.id==='number'&&serial(r)){
+      const w=watch
+      api('episode_guide',{id:r.id}).then(guide=>{
+        if(w!==watch)return
+        w.guide=guide
+        episodeList(w,Number($('#ranges')?.value||0))
+        episodeHeading(w)
+      }).catch(()=>{})
+    }
+  }catch(err){
+    if(active()){
+      leaveWatch()
+      main.innerHTML=section('Unable to open title',`<p>${esc(err.message)}</p><a class="accent" href="#search">Back to search</a>`)
+    }
+  }
+}
+const watchArt=r=>r.localId?image(item(r.localId),true):artwork(r)
+async function related(w){
+  const {r}=w, base=normalized(seriesName(r.title))
+  const draw=()=>{
+    if(watch!==w)return 0
+    const same=row=>normalized(row.title).includes(base)
+    const score=row=>(same(row)?100:0)+(row.genres||[]).filter(g=>r.genres?.includes(g)).length
+    const rows=[...studio.values()].filter(row=>row.id!==r.id&&score(row)>0)
+      .sort((a,b)=>score(b)-score(a)).slice(0,9)
+    const list=$('#related')
+    list.hidden=!rows.length
+    list.innerHTML=`<h2>${rows.some(same)?'Related':'More like this'}</h2><div>${rows.map(row=>`<button data-show="${esc(row.id)}">
+      <span>${artwork(row)}</span><span><strong>${esc(row.title)}</strong><em>${esc(showInfo(row))}</em></span></button>`).join('')}</div>`
+    return rows.filter(same).length
+  }
+  if(draw()>=2||r.localId)return
+  const rows=await api(typeof r.id==='number'?'stream_anime':'screen',{query:seriesName(r.title)}).catch(()=>[])
+  if(watch!==w)return
+  for(const row of rows)if(!studio.has(String(row.id)))studio.set(String(row.id),row)
+  draw()
+}
+function overview(r){
+  show(`<article class="title-view"><div class="title-back">${watchArt(r)}</div>
+    <div class="title-main"><div class="cover">${watchArt(r)}</div><div>
+    <small>${esc(showInfo(r))}</small><h1>${esc(r.title)}</h1>
+    <div class="traits">${r.score?`<strong>★ ${(r.score/10).toFixed(1)}</strong>`:''}
+    ${(r.genres||[]).slice(0,5).map(g=>`<span>${esc(g)}</span>`).join('')}</div>
+    <p>${esc(r.synopsis)}</p>
+    ${r.nextAt&&r.nextEpisode?`<div class="premiere">Episode ${r.nextEpisode} · ${esc(date(r.nextAt))}</div>`:''}
+    <button class="primary" data-action="close">Back to player</button>
+    </div></div></article>`)
+}
+function displaySeason(number,preferred){
+  const w=watch,{r,params}=w, options=optionsFor(r),series=serial(r)
+  const active=r.seasons?.find(s=>s.season===number)||r.seasons?.at(-1)
+  const season=active?.season??(number>=0&&(r.aired==null&&r.episodes==null)?number:options.season)
+  const local=series?items.filter(e=>e.kind==='Series'&&normalized(e.title)===normalized(options.title)&&Number(/^S(\d+)E/i.exec(e.episode)?.[1])===season):options.local
+  const known=!!active||r.aired!=null||r.status==='FINISHED'&&r.episodes!=null
+  const localNumbers=local.map(e=>Number(/E(\d+)$/i.exec(e.episode)?.[1])||0)
+  const count=known?r.aired??r.episodes:Math.max(1,...localNumbers,Math.min(preferred||0,9999))
+  const episodes=series?(active?.episodes||Array.from({length:Math.min(count,9999)},(_,i)=>i+1)):[]
+  const ep=episodes.includes(preferred)?preferred:episodes.at(-1)||0
+  Object.assign(w,{season,local,episodes,title:options.title})
+  const back=params.get('from')?'#search?'+new URLSearchParams({q:params.get('from')}):r.localId?'#library':'#home'
+  const sidebar=series?`<aside id="chapters">
+    <div class="watch-heading"><h2>Episodes</h2><span>${episodes.length}</span></div>
+    <div class="chapter-tools">
+    ${active?`<select aria-label="Season" id="season-menu">${r.seasons.map(s=>`<option value="${s.season}" ${s===active?'selected':''}>Season ${s.season}</option>`).join('')}</select>`:known?`<b>Season ${season}</b>`:
+    `<label>Season <input id="choose-season" type="number" min="0" max="999" value="${season}" required></label>`}
+    <input aria-label="Go to episode" type="number" min="1" max="9999" placeholder="Find #" id="ep-number">
+    ${episodes.length>sliceSize?`<select aria-label="Episode range" id="ranges">${Array.from({length:Math.ceil(episodes.length/sliceSize)},(_,i)=>`<option value="${i}">${episodes[i*sliceSize]} – ${episodes[Math.min(episodes.length,(i+1)*sliceSize)-1]}</option>`).join('')}</select>`:''}
+    <select id="watch-preference" aria-label="Preferred version"><option value="">Auto · fastest</option><option>Sub</option><option>Dub</option></select>
+    </div><div id="episodes" role="group" aria-label="Episodes"></div>
+    </aside>`:''
+  teardownPlayer()
+  main.innerHTML=`<div class="watch" id="watch-page">
+    <div class="watch-title"><a href="${esc(back)}" aria-label="Go back">←</a><h1>${esc(r.title)}</h1>
+    <button id="overview">${series?'Series':'Movie'} info</button></div>
+    <div class="viewing">${sidebar}<article id="watch-center"></article><aside id="related" hidden></aside></div></div>`
+  $('#overview').onclick=()=>overview(r)
+  if(active)$('#season-menu').onchange=e=>{displaySeason(Number(e.target.value));related(w)}
+  if(series){
+    $('#watch-preference').value=w.language
+    $('#watch-preference').onchange=e=>{
+      w.language=e.target.value
+      const session=w.session
+      if(!session)return
+      const source=bestSource(session,w.language)
+      if(session.current&&source&&choiceKey(source)!==session.current)playSource(session,source,playerPosition())
+      else renderSources(session)
+    }
+    if($('#ranges'))$('#ranges').onchange=e=>episodeList(w,Number(e.target.value))
+    $('#episodes').onclick=e=>{
+      const row=e.target.closest('[data-ep]')
+      if(row)chooseEpisode(Number(row.dataset.ep),true)
+    }
+    const jump=()=>{
+      const input=$('#ep-number'), n=Number(input.value), s=$('#choose-season')
+      if(!input.value||!input.reportValidity()||s&&!s.reportValidity())return
+      if(s&&(Number(s.value)!==season||!episodes.includes(n))){displaySeason(Number(s.value),n);related(w)}
+      else if(episodes.includes(n)){input.value='';chooseEpisode(n,true)}
+      else notify('That episode is unavailable in this season.')
+    }
+    $('#ep-number').onchange=jump
+    $('#ep-number').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();jump()}}
+  }
+  chooseEpisode(ep,false)
+}
+function episodeName(w,n){
+  const row=w.guide?.[n]
+  return row?.season===w.season&&row.episode===n?row.title:''
+}
+function episodeHeading(w){
+  const title=$('.watch-bar>strong'),name=episodeName(w,w.ep)
+  if(title&&w.ep)title.textContent='Episode '+w.ep+(name?' · '+name:'')
+}
+function episodeList(w,group){
+  if(!$('#episodes'))return
+  if($('#ranges'))$('#ranges').value=String(group)
+  $('#episodes').innerHTML=w.episodes.slice(group*sliceSize,(group+1)*sliceSize).map(n=>{
+    const e=w.local.find(v=>Number(/E(\d+)$/i.exec(v.episode)?.[1])===n)
+    const tag=e?(historyFor(e).done?'Watched':resume(e)?'Resume':'In library'):''
+    return `<button data-ep="${n}" aria-label="Episode ${n}${tag?', '+tag:''}" aria-pressed="${n===w.ep}">
+      <span>${String(n).padStart(2,'0')}</span><em>${esc(episodeName(w,n)||'Episode '+n)}</em>${e?`<i title="${tag}" aria-label="${tag}"></i>`:''}${n===w.ep?'<b aria-hidden="true">▶</b>':''}</button>`
+  }).join('')
+  const box=$('#episodes'),selected=box.querySelector('[aria-pressed=true]')
+  if(selected)box.scrollTop=selected.offsetTop-box.offsetTop-(box.clientHeight-selected.clientHeight)/2
+}
+
+function chooseEpisode(ep,autoplay){
+  const w=watch,{r,season,episodes,title}=w,series=serial(r)
+  const pos=episodes.indexOf(ep)
+  teardownPlayer()
+  w.ep=ep
+  w.params.set('s',season)
+  if(ep)w.params.set('ep',ep)
+  history.replaceState(null,'','#watch?'+w.params)
+  episodeList(w,Math.max(0,Math.floor(pos/sliceSize)))
+  const center=$('#watch-center')
+  if(!ep&&series){center.innerHTML=empty('No episodes have aired yet.');return}
+  const library=w.local.filter(e=>!series||Number(/E(\d+)$/i.exec(e.episode)?.[1])===ep)
+  const spec=series?{title,season,episode:ep}:{title:r.title,year:r.year}
+  const prev=episodes[pos-1],next=episodes[pos+1]
+  const session=w.session={spec,library,local:[],online:[],failed:new Set(),next,pending:true,checking:true,autoplay}
+  center.innerHTML=`<div id="watch-stage">
+      <div class="still">${library.length?`<img src="/frame/${esc(library[0].id)}?at=12" alt="">`:watchArt(r)}</div>
+      <div id="stage-prompt" role="status"><span>Checking sources…</span></div></div>
+    <div class="watch-bar">
+      <strong>${series?'Episode '+ep:esc(title)}</strong>
+      ${series?`<div class="step">
+        <button id="previous" ${prev?'':'disabled'}>‹ Prev</button><button id="advance" ${next?'':'disabled'}>Next ›</button>
+        <label><input type="checkbox" id="auto-next" ${w.autoNext?'checked':''}>Auto next</label></div>`:''}
+      <button id="expand-watch" aria-pressed="false">Expand</button>
+    </div>
+    <div class="servers">
+      <div class="watch-heading"><h2>Sources</h2><div id="download-choice"></div><button id="recheck" disabled>Checking…</button></div>
+      <div id="server-rows"></div><div class="server-status" role="status"></div>
+      <div id="ranking"></div>
+    </div>
+    ${r.nextAt&&r.nextEpisode?`<p class="schedule">Next release · Episode ${r.nextEpisode} · ${esc(date(r.nextAt))}</p>`:''}`
+  episodeHeading(w)
+  if(series){
+    $('#previous').onclick=()=>chooseEpisode(prev,true)
+    $('#advance').onclick=()=>chooseEpisode(next,true)
+    $('#auto-next').onchange=e=>w.autoNext=e.target.checked
+  }
+  const expand=$('#expand-watch'),pageBox=$('#watch-page')
+  function syncExpand(){
+    const wide=pageBox.classList.contains('expanded')
+    expand.setAttribute('aria-pressed',String(wide))
+    expand.textContent=wide?'Collapse':'Expand'
+  }
+  expand.onclick=()=>{pageBox.classList.toggle('expanded');syncExpand()}
+  syncExpand()
+  $('#recheck').onclick=()=>findOnline(session,true)
+  if(library.length){
+    $('#download-choice').innerHTML=`<a class="button save-copy" href="/download/${esc(library[0].id)}" download>↓ Save file</a><span>In library · ${bytes(library[0].size)}</span>`
+  }else findDownloads(session)
+  if(autoplay&&innerWidth<800)center.scrollIntoView({block:'start'})
+  findLocal(session)
+  findOnline(session,false)
+}
+const isActive=s=>watch?.session===s
+async function findDownloads(s){
+  const box=$('#download-choice'),rank=$('#ranking')
+  box.innerHTML='<button id="best" disabled>Checking downloads…</button>'
+  const best=$('#best')
+  try{
+    const rows=await api('picks',s.spec)
+    if(!isActive(s))return
+    if(rows.length){
+      best.textContent='↓ Download'
+      best.disabled=false
+      best.onclick=()=>sendBest(best,'download',s.spec)
+      box.insertAdjacentHTML('beforeend',`<span>${esc(rows[0].reason)} · ${esc(rows[0].source)}</span>`)
+      rank.innerHTML=`<details class="pick-list"><summary>Compare ${rows.length} download${rows.length===1?'':'s'}</summary>${rows.map(releaseRow).join('')}</details>`
+      return
+    }
+    rank.innerHTML='<p>No exact match in your download feeds yet.</p>'
+  }catch(e){if(!isActive(s))return;rank.innerHTML=`<p>${esc(e.message)}</p>`}
+  best.textContent='Request when available'
+  best.disabled=false
+  best.onclick=()=>sendBest(best,'request',{...s.spec,kind:s.spec.episode?'episode':'movie'})
+}
+async function findLocal(s){
+  const anime=typeof watch.r.id==='number'
+  const copies=await Promise.all(s.library.map(async entry=>{
+    const info=await api('probe/'+entry.id).catch(()=>null)
+    const base={entry,source:'Library',quality:info?.height?info.height+'p':'',ok:!!info}
+    if(!info)return [{...base,error:'Could not open file'}]
+    const jp=info.audio?.find(a=>['ja','jpn'].includes(a.language))
+    const en=info.audio?.find(a=>['en','eng'].includes(a.language))
+    const sub=info.subtitles?.find(t=>['en','eng'].includes(t.language)&&!/forced|signs/i.test(t.label))
+    const rows=[]
+    if(jp&&sub)rows.push({...base,language:'Sub',audio:jp.index,subtitle:sub.index})
+    if(en&&(jp||anime))rows.push({...base,language:'Dub',audio:en.index})
+    return rows.length?rows:[base]
+  }))
+  if(!isActive(s))return
+  s.local=copies.flat()
+  s.pending=false
+  renderSources(s)
+}
+async function findOnline(s,refresh){
+  s.checking=true
+  if(refresh){s.failed.clear();s.message='';renderSources(s)}
+  const {r}=watch
+  try{
+    const payload={...s.spec,aliases:r.aliases||[],refresh}
+    if(r.id)payload.id=r.id
+    const data=await api('stream_choices',payload)
+    s.online=data.rows.map(entry=>({...entry,entry}))
+    s.message=data.message
+  }catch(e){s.message=e.message;s.online=[]}
+  if(!isActive(s))return
+  s.checking=false
+  renderSources(s)
+}
+const choiceKey=c=>c.entry.id+'-'+(c.language||'')
+const sourcesFor=s=>[...s.local,...s.online]
+const usable=(s,c)=>c.ok&&!s.failed.has(c.entry.id)
+function bestSource(s,lang=''){
+  const available=sourcesFor(s).filter(c=>usable(s,c))
+  return available.find(c=>lang&&c.language===lang)||available[0]
+}
+function renderSources(s){
+  if(!isActive(s))return
+  const busy=s.pending||s.checking
+  const recheck=$('#recheck')
+  recheck.disabled=busy
+  recheck.textContent=busy?'Checking…':'↻ Recheck'
+  const rows=sourcesFor(s)
+  const box=$('#server-rows'),best=bestSource(s,watch.language)
+  const categories=[...new Set(rows.map(c=>c.language||'Video'))]
+  box.innerHTML=categories.map(lang=>`<div class="server-line"><strong>${esc(lang)}</strong><div>
+    ${rows.filter(c=>(c.language||'Video')===lang).map(c=>{
+      const failed=!usable(s,c)
+      const hint=failed?(c.error||'Playback failed'):c.ms!=null?'VPN · '+c.ms+' ms':'Local file'
+      const label=[c.source,c.quality!=='Unknown'?c.quality:'',failed?'Unavailable':c.ms!=null?c.ms+' ms':''].filter(Boolean)
+      return `<button data-source-key="${esc(choiceKey(c))}" title="${esc(hint)}" ${failed?'disabled':''} aria-pressed="${s.current===choiceKey(c)}">
+        <span>${esc(label.shift())}</span>${label.length?`<em>${esc(label.join(' · '))}</em>`:''}</button>`
+    }).join('')}</div></div>`).join('')
+  box.onclick=e=>{
+    const b=e.target.closest('[data-source-key]')
+    if(!b)return
+    const c=rows.find(row=>choiceKey(row)===b.dataset.sourceKey)
+    if(c&&usable(s,c)){
+      watch.language=['Sub','Dub'].includes(c.language)?c.language:''
+      if($('#watch-preference'))$('#watch-preference').value=watch.language
+      playSource(s,c,s.current?playerPosition():resume(c.entry))
+    }
+  }
+  const status=$('.server-status')
+  status.textContent=s.status||(busy?'Checking video sources…':best?
+    (best.entry.kind==='Stream'?'Online playback uses the home VPN.':'Ready from your library.'):(s.message||'No playable source found.'))
+  if(!busy&&best&&watch.language&&!rows.some(c=>c.language===watch.language&&usable(s,c))){
+    status.append(' '+watch.language+' unavailable for this episode.')
+  }
+  if(!busy&&!s.online.some(row=>usable(s,row))){
+    if(!state.streams?.sources?.length||!best)status.insertAdjacentHTML('beforeend',' <a class="accent" href="#streaming">Add a streaming index</a>')
+    else if(s.message)status.append(' '+s.message)
+  }
+  if(s.retry){
+    const replacement=bestSource(s,s.retry.language)
+    if(replacement)return playSource(s,replacement,s.retry.position)
+    if(!busy)s.retry=null
+  }
+  if(s.current)return
+  const prompt=$('#stage-prompt')
+  if(!prompt)return
+  if(!best||s.pending){
+    prompt.innerHTML=busy?'<span>Checking sources…</span>':'<strong>No playable source yet</strong><span>Check downloads below or add a streaming index.</span>'
+    return
+  }
+  if(s.autoplay)return playSource(s,best,resume(best.entry))
+  const offset=resume(best.entry)
+  prompt.innerHTML=`<button aria-label="${offset?'Resume':'Play'} ${s.spec.episode?'episode':'movie'}" id="play-best">
+    <svg width="36" height="36" viewBox="0 0 36 36" fill="currentColor"><path d="M10 6Q10 3 13 5L31 16Q34 18 31 20L13 31Q10 33 10 30Z"/></svg></button>
+    <strong>${offset?'Resume at '+time(offset):'Play'} · ${esc(best.source)}</strong>`
+  $('#play-best').onclick=()=>playSource(s,best,offset)
+}
+function playSource(s,c,start){
+  if(!isActive(s))return
+  s.current=choiceKey(c)
+  s.retry=null
+  s.autoplay=false
+  s.status=(s.failed.size?'Switching to ':'Connecting to ')+c.source+'…'
+  renderSources(s)
+  const next=s.next?()=>{if(isActive(s))chooseEpisode(s.next,true)}:undefined
+  openPlayer(c.entry,start,{
+    audio:c.audio,subtitle:c.subtitle,onNext:next,
+    onEnded:()=>{if(watch?.autoNext)next?.()},
+    onPlaying:()=>{
+      if(!isActive(s))return
+      s.status=[c.entry.kind==='Stream'?'Streaming via VPN':'Playing',c.source,c.language].filter(Boolean).join(' · ')
+      s.failed.delete(c.entry.id)
+      s.retry=null
+      renderSources(s)
+    },
+    onFailure:({position,message})=>{
+      if(!isActive(s))return
+      s.failed.add(c.entry.id)
+      s.retry={position,language:c.language}
+      s.status=message+' '+(s.checking?'Checking alternatives…':'No other source played.')
+      renderSources(s)
+    }
+  })
+}

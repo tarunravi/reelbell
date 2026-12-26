@@ -1,0 +1,195 @@
+"""Find configured stream IDs and verify MP4 headers or HLS playlists through the private VPN reader."""
+from concurrent.futures import ThreadPoolExecutor, wait
+import re
+import threading
+import time
+from urllib.parse import urlsplit
+
+from hls_relay import check_playlist
+from manifest import words
+from picks import rank_releases, SEASON
+from requests_db import integer
+from services import Hold, require
+import stream_client
+
+SAMPLE = 4096
+LIMIT = 12
+TIMEOUT = 8
+SUB = re.compile(r"\b(?:multi ?sub|sub(?:title)?s?|subbed|subtitled)\b")
+DUB = re.compile(r"\b(?:dub(?:bed)?|dubs)\b")
+VOICE = r"(?:(?:en|english|eng|japanese|jpn)[ ._-]+)?(?:multi[ ._-]?sub|sub(?:title)?s?|subbed|subtitled|dub(?:bed)?|dubs)"
+TAG = re.compile(
+    rf"(?i)(?:\s*[\[(]\s*|\s+)({VOICE})(?:\s*\+\s*{VOICE})?"
+    r"(?:\s*[\])]|(?=\s+\d{3,4}p\b|\s*$))"
+)
+
+
+def _language(title, source):
+    for text in (words(title), words(source)):
+        found = [name for name, pattern in (("Sub", SUB), ("Dub", DUB)) if pattern.search(text)]
+        if found:
+            return " + ".join(found)
+    return ""
+
+
+def _matches(items, body):
+    """Apply the same exact title, season and pack exclusions used for downloads."""
+    require(isinstance(body, dict) and not body.keys() - {
+        "title", "aliases", "year", "season", "episode", "refresh", "id"
+    } and type(body.get("refresh", False)) is bool, "Check the stream selection.")
+    if "id" in body:
+        ident = body["id"]
+        require(type(ident) in (int, str) and re.fullmatch(r"(?:tt[0-9]{7,10}|[1-9][0-9]{0,9})", str(ident)),
+                "Check the catalog ID.")
+    season = episode = None
+    if "season" in body or "episode" in body:
+        season = integer(body.get("season"), 0, 999, "season")
+        episode = integer(body.get("episode"), 1, 9999, "episode")
+    entries = {}
+    candidates = []
+    for item in items:
+        title = TAG.sub(" ", item["title"]).strip()
+        if SEASON.match(words(title)):
+            # Some feeds put the series name on the feed and just SxxExx on each item.
+            title = TAG.sub(" ", item["source"]) + " " + title
+        entries[item["id"]] = item
+        candidates.append(dict(id=item["id"], title=title, checkable=True))
+    ranked = rank_releases(candidates, body.get("title"), aliases=body.get("aliases", ()),
+                           season=season, episode=episode, year=body.get("year"))
+    rows = []
+    for candidate in ranked:
+        item = entries[candidate["id"]]
+        rows.append(dict(id=item["id"], title=item["title"], source=item["source"], kind="Stream",
+                         episode=f"S{season:02d}E{episode:02d}" if episode else "", year=body.get("year") or "",
+                         quality=candidate["quality"], language=_language(item["title"], item["source"])))
+    # A large feed should not crowd a separate saved link out of the probe window.
+    preferred, other = {}, []
+    for row in rows:
+        key = row["source"]
+        if key in preferred:
+            other.append(row)
+        else:
+            preferred[key] = row
+    return [*preferred.values(), *other]
+
+
+def _status(error="", ms=None):
+    return dict(ok=not error, error=error, ms=ms, checked=int(time.time()))
+
+
+def _probe(streams, ident):
+    try:
+        address = streams.resolve(ident)
+    except Hold:
+        return _status("This stream changed. Refresh the feed and try again.")
+    started = time.monotonic()
+    if urlsplit(address).path.lower().endswith(".m3u8"):
+        try:
+            check_playlist(ident, address)
+        except (OSError, ValueError, TypeError, Hold):
+            return dict(_status("Could not verify the HLS playlist. Check the VPN and source."), hls=True)
+        return dict(_status(ms=max(1, round((time.monotonic() - started) * 1000))), hls=True)
+    try:
+        # The reader requires HTTP 206, video/mp4 and an exact Content-Range before sending data.
+        with stream_client.channel("video", url=address, span=f"bytes=0-{SAMPLE - 1}", head=False) as (meta, data):
+            size = meta.get("size")
+            span = re.fullmatch(r"bytes 0-(\d{1,4})/([1-9]\d{0,15})", meta.get("span") or "")
+            if (type(size) is not int or not span or int(span[1]) + 1 != size
+                    or size != min(SAMPLE, int(span[2]))):
+                return _status("The source returned an invalid byte range.")
+            sample = data.read(size)
+        if len(sample) != size:
+            return _status("The source stopped before the MP4 header arrived.")
+        if sample[4:8] != b"ftyp" or not 16 <= int.from_bytes(sample[:4], "big") <= size:
+            return _status("The response has no recognizable MP4 header.")
+        return _status(ms=max(1, round((time.monotonic() - started) * 1000)))
+    except (OSError, ValueError, TypeError, Hold):
+        return _status("Check the VPN and make sure the source supports MP4 byte ranges.")
+
+
+class StreamChoices:
+    """One shared pool per app. Only IDs from the current stream snapshot enter the pool."""
+    def __init__(self, streams):
+        self.streams = streams
+        self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="stream-check")
+        self.lock = threading.Lock()
+        self.pending = {}
+        self.cache = {}
+
+    def _measure(self, ident):
+        try:
+            result = _probe(self.streams, ident)
+        except Exception:
+            # Never put upstream exceptions, URLs or signed parameters in API responses.
+            result = _status("This stream could not be checked. Refresh the feed and try again.")
+        with self.lock:
+            self.pending.pop(ident, None)
+            self.cache[ident] = (time.monotonic() + (45 if result["ok"] else 10), result)
+            if len(self.cache) > 256:
+                del self.cache[next(iter(self.cache))]
+        return result
+
+    def _candidates(self, body):
+        matches = _matches(self.streams.items(), body)
+        # Index lookups take only validated catalog selectors. Their URLs never enter the response.
+        warning = ""
+        indexed = []
+        lookup = getattr(self.streams, "index_items", None)
+        if "id" in body and lookup:
+            try:
+                indexed = lookup(body)
+            except (Hold, OSError):
+                warning = "Stream indexes didn’t respond. Check the VPN and retry."
+            seen = {item["id"] for item in matches}
+            for item in indexed:
+                if item["id"] in seen:
+                    continue
+                seen.add(item["id"])
+                matches.append(dict(id=item["id"], title=item["title"], source=item["source"], kind="Stream",
+                                    language=item.get("language") or "", quality=item.get("quality") or "Unknown",
+                                    episode=item.get("episode") or "", year=item.get("year") or ""))
+        return matches, indexed, warning
+
+    def _check(self, selected, refresh):
+        results, checks = {}, {}
+        with self.lock:
+            for row in selected:
+                ident = row["id"]
+                expires, cached = self.cache.get(ident, (0, None))
+                if ident in self.pending:
+                    checks[ident] = self.pending[ident]
+                elif not refresh and expires > time.monotonic():
+                    results[ident] = cached
+                elif len(self.pending) < LIMIT:
+                    checks[ident] = self.pending[ident] = self.pool.submit(self._measure, ident)
+                else:
+                    results[ident] = _status("Other streams are being checked. Retry shortly.")
+        if checks:
+            wait(checks.values(), timeout=TIMEOUT)
+            for ident, future in checks.items():
+                results[ident] = (future.result() if future.done()
+                                  else _status("Still waiting for this source. Retry shortly."))
+        return results
+
+    def find(self, body):
+        matches, indexed, warning = self._candidates(body)
+        if not matches:
+            return dict(rows=[], message=warning or "No matching video in your configured sources.")
+        selected = matches[:LIMIT]
+        results = self._check(selected, body.get("refresh", False))
+        # Signed URL rotation invalidates the old ID. A refresh can also retitle a retained ID.
+        current = {item["id"]: item["title"] for item in self.streams.items()}
+        if indexed:
+            snapshot = getattr(self.streams, "current_index_items", None)
+            current.update((item["id"], item["title"]) for item in (snapshot() if snapshot else indexed))
+        rows = [dict(row, **results[row["id"]]) for row in selected
+                if current.get(row["id"]) == row["title"]]
+        rows.sort(key=lambda row: (not row["ok"], row["ms"] or 0, row["source"].casefold()))
+        message = ""
+        if not rows:
+            message = "The stream list changed. Check again."
+        elif not rows[0]["ok"]:
+            message = "No source passed the playback check."
+        elif len(matches) > LIMIT:
+            message = f"Checked the first {LIMIT} of {len(matches)} matches."
+        return dict(rows=rows, message=" ".join(filter(None, [message, warning])))

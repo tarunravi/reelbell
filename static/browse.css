@@ -33,26 +33,6 @@ dialog:has(.title-view){width:min(940px,95vw);border-radius:24px;background:#151
 .traits strong{color:var(--gold);margin-right:4px}
 .traits span{border:1px solid #ffffff22;border-radius:30px;padding:4px 9px}
 .premiere{color:var(--gold);font-size:14px;margin-top:12px}
-.watch-panel{padding:0 36px 28px}
-.episode-heading,.now-choice,.watch-actions,#audio-options{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.episode-heading h2,.now-choice>div:first-child{margin-right:auto}
-.episode-heading>span,.episode-heading label,.episode-heading select,#audio-options label{font-size:14px;color:var(--soft)}
-#episodes{display:grid;grid-template-columns:repeat(auto-fill,minmax(54px,1fr));gap:8px;margin:15px 0 20px}
-#episodes:empty{display:none}
-#episodes button{position:relative;padding:10px 4px;background:#ffffff09}
-#episodes button:hover{border-color:var(--gold)}
-#episodes [aria-pressed=true]{background:var(--gold);color:#191813}
-#episodes i{width:5px;height:5px;border-radius:50%;position:absolute;right:6px;top:6px;background:#6bdeb0}
-#episodes [aria-pressed=true] i{background:#185537}
-#watch-choice{border-top:1px solid #ffffff1a;padding-top:20px}
-#watch-choice h2{margin-top:3px}
-#online:empty,#audio-options:empty{display:none}
-#online{color:var(--soft);font-size:14px}
-#online button{font-size:16px}
-#online-status:not(:empty),#audio-options{font-size:14px;color:var(--soft);margin-top:14px}
-#audio-options label{display:grid;gap:6px;max-width:100%;min-width:0}
-#audio-options select{color:var(--paper);min-width:0;width:100%;max-width:315px}
-.pick-list{margin:6px 0 0}
 .pick-list summary{font-size:14px}
 #ranking .release{overflow-wrap:anywhere}
 @media(max-width:650px){
@@ -63,11 +43,6 @@ dialog:has(.title-view){width:min(940px,95vw);border-radius:24px;background:#151
   .title-main p{font-size:13px;-webkit-line-clamp:3}
   .traits{gap:4px;font-size:11px}
   .traits span{padding:3px 6px}
-  .watch-panel{padding:8px 18px 20px}
-  .episode-heading{gap:8px}
-  #episodes{grid-template-columns:repeat(auto-fill,minmax(41px,1fr));gap:6px}
-  .watch-actions{gap:8px}
-  .watch-actions button,#online button{font-size:14px}
   .match-card strong{font-size:15px}
   .match-card .soft{font-size:12px}
   .matches{row-gap:18px}

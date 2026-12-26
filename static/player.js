@@ -1,6 +1,6 @@
 'use strict'
 
-// The dialog owns navigation. Fullscreen belongs to its child so the controls stay over the film.
+// Reuse one player for the watch page and the modal library viewer.
 const openPlayer = (() => {
   const find = selector => theater.querySelector(selector)
   const control = name => find('[data-cmd="'+name+'"]')
@@ -17,6 +17,28 @@ const openPlayer = (() => {
   let video = find('video'), current, dragging = false, speed = 1
   let idleTimer, spinnerTimer, noteTimer, clickTimer, seekTimer, lastWrite
   let writes = Promise.resolve(), events = new AbortController()
+
+  function playerPosition(){
+    if(!current)return 0
+    if(current.pending!=null)return current.pending
+    if(!current.info?.duration || !Number.isFinite(video.currentTime))return current.start
+    return position()
+  }
+  function signal(name,extra={}){
+    const callback=current.preferred[name]
+    if(typeof callback==='function'){
+      callback({entry:current.entry,position:playerPosition(),...extra})
+    }
+  }
+  let stallTimer, hls
+  function watchPlayback(){
+    // Pause and autoplay restrictions suspend this timer.
+    clearTimeout(stallTimer)
+    if((!current.inline && !current.hls) || current.failed)return
+    stallTimer=setTimeout(()=>{
+      error('Playback timed out. Try again or choose another source.')
+    },current.preferred.timeoutMs || 15000)
+  }
 
   const languages=document.createElement('button')
   languages.hidden=true
@@ -61,7 +83,7 @@ const openPlayer = (() => {
     syncSubtitles()
   }
   function syncSubtitles(){
-    if(current.subtitle==null)return
+    if(current.hls || current.subtitle==null)return
     const at=position(),start=Math.floor(at/60)*60
     for(const old of video.querySelectorAll('track')){
       if(Number(old.dataset.at)<start || Number(old.dataset.at)>start+60){
@@ -106,8 +128,35 @@ const openPlayer = (() => {
     video.append(element)
     element.track.mode='hidden'
   }
+  function streamTracks(){
+    const rows=list=>Array.from(list||[],(track,index)=>({
+      index,label:track.name||track.label||track.lang||track.language||'Track '+(index+1)
+    }))
+    const audio=hls?hls.audioTracks:video.audioTracks
+    const subs=hls?hls.subtitleTracks:video.textTracks
+    current.info.audio=rows(audio)
+    current.info.subtitles=rows(subs)
+    current.audio=hls?hls.audioTrack:Array.from(audio||[]).findIndex(t=>t.enabled)
+    const sub=hls?hls.subtitleTrack:Array.from(subs).findIndex(t=>t.mode==='showing')
+    current.subtitle=sub<0?null:sub
+    drawTracks()
+  }
+  function selectStreamTrack({audio,subtitle}){
+    if(audio!==undefined){
+      if(hls)hls.audioTrack=Number(audio)
+      else video.audioTracks[Number(audio)].enabled=true
+    }else if(hls){
+      hls.subtitleTrack=subtitle==='off'?-1:Number(subtitle)
+    }else{
+      Array.from(video.textTracks).forEach((track,index)=>{
+        track.mode=index===Number(subtitle)?'showing':'disabled'
+      })
+    }
+    streamTracks()
+  }
   function selectTrack(button){
-    if(button.dataset.audio!==undefined){
+    if(current.hls)selectStreamTrack(button.dataset)
+    else if(button.dataset.audio!==undefined){
       const index=Number(button.dataset.audio)
       if(current.audio!==index){
         current.audio=index
@@ -160,6 +209,15 @@ const openPlayer = (() => {
     wake()
   }
   function error(message) {
+    if(!current || current.failed)return
+    if(current.inline || current.hls){
+      save()
+      current.pending=playerPosition()
+      current.started=false
+      current.playing=false
+      release()
+    }
+    current.failed=true
     buffering(false)
     settings(false)
     failure.hidden = false
@@ -167,6 +225,7 @@ const openPlayer = (() => {
     control('fallback').hidden = !current.info || current.encode || current.remote
     screen.classList.add('failed')
     wake()
+    signal('onFailure',{message})
   }
   function drawTransport() {
     screen.classList.toggle('paused',video.paused)
@@ -222,12 +281,18 @@ const openPlayer = (() => {
     })
   }
   function release() {
+    clearTimeout(stallTimer)
     clearTimeout(seekTimer)
     clearTimeout(clickTimer)
     dragging=false
     hidePreview()
     // Detach the old listeners before cancelling a pending seek or play().
     events.abort()
+    if(hls){
+      const previous=hls
+      hls=null
+      previous.destroy()
+    }
     events=new AbortController()
     const old=video
     video=document.createElement('video')
@@ -235,18 +300,64 @@ const openPlayer = (() => {
     video.ariaLabel='Video'
     video.muted=old.muted
     video.volume=old.volume
+    if(document.pictureInPictureElement===old)document.exitPictureInPicture().catch(()=>{})
     old.replaceWith(video)
     old.pause()
     old.removeAttribute('src')
     old.load()
+  }
+  function remoteError(){
+    return current.hls?'The video stream couldn’t play. Check the VPN or try another source.':
+      'The stream couldn’t start. Check the VPN and use a direct MP4 link with seeking enabled.'
+  }
+  function loadPlaylist(id,at){
+    if(!/^[a-f0-9]{32}$/.test(id))throw Error('Invalid stream')
+    const prefix='/hls/'+id+'/', master=prefix+'master.m3u8'
+    const Hls=window.Hls, source=video
+    if(!Hls?.isSupported()){
+      if(!source.canPlayType('application/vnd.apple.mpegurl'))throw Error('Unsupported format')
+      for(const list of [source.textTracks,source.audioTracks]){
+        for(const event of ['addtrack','removetrack','change'])
+          list?.addEventListener(event,streamTracks,{signal:events.signal})
+      }
+      source.src=master
+      return
+    }
+    // The server rewrites each rendition to opaque paths within this stream.
+    // Reject other URLs before the stock network loader starts a request.
+    const fail=()=>queueMicrotask(()=>{if(source===video)error(remoteError())})
+    class StreamLoader extends Hls.DefaultConfig.loader {
+      load(context,config,callbacks){
+        const url=new URL(context.url,location.href)
+        if(url.origin!==location.origin || url.username || url.password || url.search || url.hash ||
+           !url.pathname.startsWith(prefix) || !/^(master\.m3u8|[0-9a-f]{32}\.(m3u8|bin))$/.test(url.pathname.slice(prefix.length))){
+          fail()
+          return
+        }
+        super.load(context,config,callbacks)
+      }
+    }
+    hls=new Hls({
+      enableWorker:false,enableInterstitialPlayback:false,lowLatencyMode:false,
+      loader:StreamLoader,startPosition:at
+    })
+    const types=Hls.Events
+    hls.on(types.ERROR,(_,data)=>{if(data.fatal)fail()})
+    hls.on(types.LEVEL_LOADED,(_,data)=>{if(data.details.live)fail()})
+    for(const event of [types.AUDIO_TRACKS_UPDATED,types.AUDIO_TRACK_SWITCHED,
+                         types.SUBTITLE_TRACKS_UPDATED,types.SUBTITLE_TRACK_SWITCH]){
+      hls.on(event,()=>{if(source===video && hls)streamTracks()})
+    }
+    hls.loadSource(master)
+    hls.attachMedia(source)
   }
   async function play() {
     const source=video
     try{await source.play()}
     catch(e){
       if(source!==video || e.name==='AbortError')return
-      if(e.name==='NotAllowedError'){buffering(false);drawTransport()}
-      else if(current.remote)error('The stream couldn’t start. Check the VPN and use a direct MP4 link with seeking enabled.')
+      if(e.name==='NotAllowedError'){clearTimeout(stallTimer);buffering(false);drawTransport()}
+      else if(current.remote)error(remoteError())
       else error('This video didn’t start. Try again or check the file in your library.')
     }
   }
@@ -255,6 +366,8 @@ const openPlayer = (() => {
   // because copying a GOP can rewind the picture to the preceding keyframe.
   function load(at, autoplay) {
     release()
+    current.failed=false
+    if(autoplay)watchPlayback()
     const {entry,info,encode}=current
     const direct=info.direct && !encode
     current.offset=direct?0:at
@@ -280,9 +393,10 @@ const openPlayer = (() => {
       if(current.remote){
         if(!Number.isFinite(video.duration) || video.duration<=0 || video.duration>604800){
           video.pause()
-          error('This link needs a seekable MP4 file.')
+          error(current.hls?'A seekable video playlist is required.':'This link needs a seekable MP4 file.')
           return
         }
+        if(current.hls)streamTracks()
         info.duration=video.duration
         seek.max=info.duration
         seek.disabled=false
@@ -301,15 +415,24 @@ const openPlayer = (() => {
     })
     listen('canplay',()=>buffering(false))
     listen('waiting',()=>buffering(true))
-    listen('playing',()=>{buffering(false);drawTransport()})
-    listen('play',drawTransport)
+    listen('playing',()=>{
+      buffering(false)
+      drawTransport()
+      if(!current.playing){
+        current.playing=true
+        signal('onPlaying')
+      }
+    })
+    listen('play',()=>{watchPlayback();drawTransport()})
     listen('volumechange',drawSound)
     listen('pause',()=>{
+      clearTimeout(stallTimer)
       buffering(false)
       drawTransport()
       if(!video.ended)save()
     })
     listen('ended',()=>{
+      clearTimeout(stallTimer)
       drawTransport()
       if(position()<info.duration-1){
         save()
@@ -317,10 +440,16 @@ const openPlayer = (() => {
       }else{
         drawTime(info.duration)
         save()
+        signal('onEnded')
       }
     })
-    listen('error',()=>error(current.remote?'The stream couldn’t start. Check the VPN and use a direct MP4 link with seeking enabled.':'The video couldn’t load. Check the connection or try again.'))
+    listen('error',()=>error(current.remote?remoteError():'The video couldn’t load. Check the connection or try again.'))
+    let lastTime=-1
     listen('timeupdate',()=>{
+      if(!video.paused && !video.seeking && video.currentTime!==lastTime){
+        lastTime=video.currentTime
+        watchPlayback()
+      }
       if(!dragging)syncSubtitles()
       if(!dragging)drawTime(position())
       if(Date.now()-lastWrite>10000)save()
@@ -328,28 +457,41 @@ const openPlayer = (() => {
     listen('seeked',()=>{if(video.paused)save()})
     listen('progress',()=>{if(!dragging)drawTime(position())})
     const params='?start='+at+(encode||at>0?'&encode=1':'')+(current.audio==null?'':'&audio='+current.audio)
-    video.src=current.remote?'/watch/'+entry.id:direct?'/play/'+entry.id:'/stream/'+entry.id+params
-    if(current.subtitle!=null)showSubtitles()
+    if(current.hls){
+      try{loadPlaylist(entry.id,at)}
+      catch{return error(remoteError())}
+    }else{
+      video.src=current.remote?'/watch/'+entry.id:direct?'/play/'+entry.id:'/stream/'+entry.id+params
+      if(current.subtitle!=null)showSubtitles()
+    }
     if(autoplay)play()
   }
-  async function open(entry, start, preferred={}) {
+  async function open(entry, start=0, preferred={}) {
+    const stage=document.getElementById('watch-stage')
+    const inline=!!stage
+    if(current && (current.inline!==inline || (inline && theater.parentNode!==stage)))teardownPlayer()
     if(current){save();release()}
+    firstTap=false
     modal.close()
-    const session=current={entry,start,encode:false,remote:entry.kind==='Stream'}
+    const session=current={entry,start,preferred,inline,encode:false,remote:entry.kind==='Stream'}
+    session.hls=session.remote && entry.hls===true
+    if(inline && theater.parentNode!==stage)stage.replaceChildren(theater)
+    theater.classList.toggle('inline-player',inline)
+    control('back').hidden=inline
     const episode=/^S(\d+)E(\d+)$/i.exec(entry.episode)
     const subtitle=episode?'Season '+Number(episode[1])+'  ·  Episode '+Number(episode[2]):[entry.kind,entry.year].filter(Boolean).join('  ·  ')
     find('.playing-title small').textContent=session.remote?'Streaming · VPN':subtitle
     find('#now-playing').textContent=entry.title
-    const next=episode && items.find(row=>{
+    const next=!inline && episode && items.find(row=>{
       if(row.title!==entry.title || row.kind!==entry.kind || row.year!==entry.year)return false
       const match=/^S(\d+)E(\d+)$/i.exec(row.episode)
       return match && Number(match[1])===Number(episode[1]) && Number(match[2])===Number(episode[2])+1
     })
     session.next=next
     languages.hidden=true
-    control('next').hidden=!next
-    if(next){
-      label(control('next'),'Next episode · '+next.episode)
+    control('next').hidden=!next && !preferred.onNext
+    if(next || preferred.onNext){
+      label(control('next'),next?'Next episode · '+next.episode:'Next episode')
       control('next').querySelector('span').textContent='Next episode'
     }
     control('pip').hidden=!document.pictureInPictureEnabled || !video.requestPictureInPicture
@@ -363,8 +505,12 @@ const openPlayer = (() => {
     seek.parentNode.style.setProperty('--buffer','0%')
     buffering(true)
     settings(false)
-    if(!theater.open)theater.showModal()
+    if(!theater.open){
+      if(inline)theater.show()
+      else theater.showModal()
+    }
     screen.focus({preventScroll:true})
+    watchPlayback()
     try{
       if(session.remote){
         session.info={direct:true,duration:0}
@@ -372,7 +518,7 @@ const openPlayer = (() => {
         return
       }
       const info=await api('probe/'+entry.id)
-      if(current!==session || !theater.open)return
+      if(current!==session || session.failed || !theater.open)return
       if(!Number.isFinite(info.duration)||info.duration<=0)throw Error('No duration')
       session.info=info
       const pick=(rows,index,language)=>rows?.find(row=>row.index===index ||
@@ -499,9 +645,9 @@ const openPlayer = (() => {
     languages:()=>settings(options.hidden || !options.classList.contains('show-tracks'),true),
     fit:()=>control('fit').setAttribute('aria-pressed',String(screen.classList.toggle('fill'))),
     compat:()=>changeMode(!current.encode),
-    retry:()=>current.info?changeMode(current.encode):open(current.entry,current.start),
+    retry:()=>current.info?changeMode(current.encode):open(current.entry,current.start,current.preferred),
     fallback:()=>changeMode(true),
-    next:()=>open(current.next,resume(current.next),{
+    next:()=>current.preferred.onNext?signal('onNext'):open(current.next,resume(current.next),{
       audioLanguage:current.info.audio?.find(row=>row.index===current.audio)?.language,
       subtitleLanguage:current.info.subtitles?.find(row=>row.index===current.subtitle)?.language
     })
@@ -534,6 +680,7 @@ const openPlayer = (() => {
   }
   document.addEventListener('keydown',ev=>{
     if(!theater.open || ev.metaKey || ev.ctrlKey || ev.altKey)return
+    if(current?.inline && !screen.contains(ev.target))return
     wake()
     const key=ev.key.toLowerCase()
     if(key==='escape' && (!options.hidden || document.fullscreenElement===screen)){
@@ -554,15 +701,29 @@ const openPlayer = (() => {
     ev.preventDefault()
     if(!ev.repeat || ['rewind','forward'].includes(command))actions[command]()
   })
-  theater.onclose=()=>{
-    if(theater.open)return
-    save()
-    current=null
-    release()
+  function teardownPlayer(){
+    const at=playerPosition()
+    if(current){
+      save()
+      current=null
+      release()
+    }
     buffering(false)
     clearTimeout(idleTimer)
     clearTimeout(noteTimer)
     if(document.fullscreenElement===screen)document.exitFullscreen().catch(()=>{})
+    if(theater.open)theater.close()
+    if(theater.parentNode!==document.body)document.body.append(theater)
+    theater.classList.remove('inline-player')
+    control('back').hidden=false
+    return at
+  }
+  Object.assign(window,{playerPosition,teardownPlayer})
+  theater.onclose=()=>{
+    if(theater.open || !current)return
+    const inline=current.inline
+    teardownPlayer()
+    if(inline)return
     // Update cards in place so closing the player keeps the viewer's search and scroll.
     if(page()==='streaming' && $('#stream-collection'))$('#stream-collection').innerHTML=streamCollection()
     if(page()==='search'){

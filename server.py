@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import media
+import hls_relay
 import stream_client
 from cuehouse import Cuehouse
 from services import Hold, require
@@ -62,7 +63,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.send_header("Content-Security-Policy", "default-src 'self'; object-src 'none'; "
                          "base-uri 'none'; frame-ancestors 'none'; form-action 'self'; "
-                         "connect-src 'self' http://127.0.0.1:19249")
+                         "connect-src 'self'; media-src 'self' blob:")
         if length is not None:
             self.send_header("Content-Length", str(length))
         for k, v in (headers or {}).items():
@@ -117,6 +118,9 @@ class Handler(BaseHTTPRequestHandler):
             cover = re.fullmatch(r"/screen-cover/([0-9a-f]{32})", path)
             if cover:
                 return self.send(*app.directory.screen_poster(cover[1]))
+            hls = re.fullmatch(r"/hls/([0-9a-f]{32})/(master\.m3u8|[0-9a-f]{32}\.(?:bin|m3u8))", path)
+            if hls:
+                return hls_relay.serve(self, app.streams, hls[1], hls[2])
             if path == "/watch/sample":
                 return stream_client.video(self, "https://developer.mozilla.org/shared-assets/videos/flower.mp4")
             remote = re.fullmatch(r"/watch/([0-9a-f]{32})", path)
@@ -130,7 +134,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send([{"id": row["id"], "title": row["title"], "kind": row["kind"],
                                    "year": row["year"], "episode": row["episode"]}
                                   for row in app.library.values()])
-            match = re.fullmatch(r"/(api/probe|image|frame|play|stream|captions)/([0-9a-f]{32})", path)
+            match = re.fullmatch(r"/(api/probe|image|frame|play|stream|captions|download)/([0-9a-f]{32})", path)
             if not match or match[2] not in app.library:
                 return self.send({}, status=404)
             entry = app.library[match[2]]
@@ -156,6 +160,10 @@ class Handler(BaseHTTPRequestHandler):
             if match[1] == "captions":
                 return self.send(media.captions(entry, info, u.query), "text/vtt; charset=utf-8")
             with media.opened(entry) as f:
+                if match[1] == "download":
+                    title = " ".join(filter(None, (entry["title"], entry["episode"])))
+                    name = re.sub(r"[^\w .-]", "", title[:120]).strip(". ") or "Cuehouse"
+                    return self.direct(f, entry["size"], name + entry["path"].suffix.lower())
                 if match[1] == "play":
                     require(info["direct"], "Use compatible streaming")
                     return self.direct(f, entry["size"])
@@ -178,7 +186,7 @@ class Handler(BaseHTTPRequestHandler):
 
     do_HEAD = do_POST = do_GET = dispatch
 
-    def direct(self, f, size):
+    def direct(self, f, size, filename=None):
         value = self.headers.get("Range")
         try:
             a, b = byte_range(value, size) if value else (0, size - 1)
@@ -188,7 +196,10 @@ class Handler(BaseHTTPRequestHandler):
         if value:
             headers["Content-Range"] = f"bytes {a}-{b}/{size}"
         remaining = b - a + 1
-        self.headers_for(206 if value else 200, "video/mp4", remaining, headers)
+        if filename:
+            headers["Content-Disposition"] = "attachment; filename*=UTF-8''" + urllib.parse.quote(filename)
+        self.headers_for(206 if value else 200, "application/octet-stream" if filename else "video/mp4",
+                         remaining, headers)
         if self.command != "HEAD":
             f.seek(a)
             while remaining:

@@ -1,6 +1,6 @@
 # Cuehouse
 
-A private movie and series library with one backend for the web app, command line and MCP. Cuehouse reads user-configured sources directly, monitors requests, checks files, controls its own transfers and plays local video. qBittorrent is the only external service needed for transfers. No indexer manager or separate movie, TV or playback server is required.
+A private movie and series library with one backend for the web app, command line and MCP. Cuehouse reads user-configured sources directly, monitors requests, checks files, controls its own transfers and plays local and online video. qBittorrent is the only external service needed for transfers. No indexer manager or separate movie, TV or playback server is required.
 
 ## Try it
 
@@ -21,7 +21,7 @@ ssh -N -L 127.0.0.1:19248:127.0.0.1:19248 your-server
 
 ## Watch
 
-Select **Play** or **Resume** to open the full-window player. Move the pointer or tap to reveal the controls. Hover or drag along the timeline to preview a local frame, then release to seek. The original frame fits the screen by default. **Playback settings** lets you crop to fill, adjust speed or switch to compatibility mode. The next numbered episode appears when it is in the same season and library. It only starts when selected.
+In the library, select **Play** or **Resume** to open the full-window player. Move the pointer or tap to reveal the controls. Hover or drag along the timeline to preview a local frame, then release to seek. The original frame fits the screen by default. **Playback settings** lets you crop to fill, adjust speed or switch to compatibility mode. The next numbered episode appears when it is in the same season and library. It only starts when selected.
 
 - **Space** or **K** toggles playback. **J** and **L** skip ten seconds backward and forward.
 - **M** toggles sound. **F** or a double-click on the picture toggles fullscreen where supported. **Esc** backs out of settings, fullscreen or the player.
@@ -29,7 +29,12 @@ Select **Play** or **Resume** to open the full-window player. Move the pointer o
 
 ## Streaming through a VPN
 
-Open **Settings → Online video** to check the tunnel, play the [MDN flower sample](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/video), or add a direct HTTPS MP4 or RSS/Atom feed you have permission to use. The feed needs MP4 enclosures on the same host. Use final URLs without redirects, and choose browser-compatible video with byte ranges. URLs, including any signed query, are kept in private server storage. Remove the source when you no longer need it. Search shows matching videos alongside local results. Online playback never starts a torrent.
+Open **Settings → Online video** to test the VPN with the [MDN flower sample](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/video). Use **Add stream** for sources you have permission to play.
+
+- **Direct MP4** and **RSS or Atom** use final HTTPS URLs with working byte ranges. Feed enclosures must point to MP4 files on the feed host. Name single episodes like `Orbit S02E08 Sub` and movies like `Orbit 2024`.
+- **Streaming index** accepts a public HTTPS Stremio-compatible address ending in `/manifest.json`. Up to six indexes can supply direct MP4 and on-demand HLS video. Opening a title sends its catalog ID and episode number to compatible indexes. AniList lookups may use the episode guide to match a Kitsu or IMDb ID. The app keeps resolved URLs in a short-lived private cache. No account cookies, special request headers, external player pages, torrents or DRM clients are supported by this path.
+- The server checks up to 12 candidates, four at a time. It measures the MP4 opening range or HLS master and first variant over the VPN. **Recheck** repeats these checks. Browser playback remains the final test. An error or stall advances to another source at the same position when possible. A library copy takes priority. Opening a title never requests a download.
+- HLS uses the [bundled player](static/vendor/NOTICE.md) or native browser support. Each playlist may reference only resources on the same public HTTPS host. The browser receives local media paths. A missing tunnel, an expired source, unsupported playlist features or a redirect can prevent playback. The library stays available offline.
 
 **Check sites** tests a private list of landing pages through the VPN. It reads the start of each HTML page without executing scripts, following redirects, signing in or playing media. Results are cached for 60 seconds. Copying an address makes no network request. A browser visiting the address uses its own connection.
 
@@ -39,15 +44,11 @@ The optional VPN reader runs separately from the app. Give it an accepted Unix s
 
 ## Search and play
 
-Start typing a title in **Search**. Local matches appear immediately. The optional reader looks up anime through AniList and movies and series through Cinemeta, including their cover art, over the VPN. These services receive search terms. Select a poster to browse episodes. A green dot marks a local copy. The latest aired episode is selected when known. For a series without schedule data you can enter a season and episode. Choose audio and embedded text subtitles before playing a local file or in the player. Image subtitles are unsupported.
+**Home** shows anime trending on AniList and movie and series rankings from Cinemeta. Results refresh every 15 minutes and cached lists can remain visible during brief outages. Search combines local results with poster matches from those catalogs. Online search terms, poster requests, episode guides from Ani.zip and rankings travel through the VPN.
 
-**Download** checks the selected episode or movie against your configured sources. Ranked offers favor 1080p, AVC and higher reported seed counts. Cuehouse can try three eligible manifests before submitting one transfer. Choose an individual offer in the expanded list to pin the selection instead. Searching or opening a title never submits a transfer. **Settings** includes the Queue, Sources and Online video controls.
+Select a poster for the watch page. The left column lists released episodes with a green dot on library copies. Use the number field to jump, the source buttons to switch versions and **Series info** for the overview. **Auto next** advances when an episode ends. **Expand** hides the sidebars. Use the player menu for available audio and text subtitles. Image subtitles are unsupported. You can also reach **Episode player** from a series in the library.
 
-### Optional Mac player
-
-For a site using `/watch/<title-slug>/ep-<number>` pages, put a private `watch.json` beside the reader. Example configuration is `{"name":"Studio","host":"studio.example.org","titlePrefix":"Watch"}`. The reader checks the page title for the series and exact episode. The watch button opens the provider's own player in an isolated Chrome window. Provider servers, languages, ads and permissions remain under the provider's control. A page match cannot establish that playback will work.
-
-Run `browser_tunnel.py` as an unprivileged process inside the VPN namespace, with a private listening Unix socket as stdin at `/run/cuehouse-browser/https.sock`. For hosts that require an account-specific runtime directory, set the socket and the Mac's `CUEHOUSE_PLAYER_SOCKET` to `/run/user/<uid>/cuehouse-https.sock`. Only the SSH account should be able to connect. This optional transport permits public HTTPS on port 443 via the VPN. It does not terminate TLS. Never expose it as a public listener. On the Mac, run `mac_player.py` in the desktop session with `CUEHOUSE_WATCH_HOST` set to the exact configured host and `CUEHOUSE_SSH_HOST` set to your existing noninteractive SSH alias. The companion accepts requests only from the local app on port 19248. It opens a temporary profile through a per-window SSH tunnel and closes the tunnel on exit. No companion is required for local playback.
+**Save file** saves an existing library copy to your device. **Download** checks the selected episode or movie against your configured sources. Ranked offers favor 1080p, AVC and higher reported seed counts. Cuehouse can try three eligible manifests before submitting one transfer. Choose an individual offer in the expanded list to pin the selection instead. Searching or opening a title never submits a transfer. **Settings** includes the Queue, Sources and Online video controls.
 
 ## Find and request
 

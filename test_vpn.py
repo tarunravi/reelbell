@@ -333,6 +333,94 @@ class TestVPN(unittest.TestCase):
             with self.assertRaises(Hold):
                 directory.seasons(ident)
 
+    def test_ranked_anime_preserves_source_order_and_known_cover(self):
+        directory = stream_client.Directory(None)
+        title = dict(id=42, title=dict(english="Zeta"), isAdult=False, format="MOVIE",
+                     coverImage=dict(large=vpn_stream.COVER_BASE + "bx42-cover.png"))
+        second = dict(title, id=8, format="TV", title=dict(english="Alpha"),
+                      coverImage=dict(large=vpn_stream.COVER_BASE + "bx8-cover.png"))
+        records = [dict(title, id=1, isAdult=True), title, title, second]
+        with patch("vpn_stream.request") as outbound:
+            response = outbound.return_value.__enter__.return_value
+            response.status = 200
+            response.read.return_value = json.dumps({"data": {"Page": {"media": records}}}).encode()
+            rows = directory.trending("anime")
+            self.assertEqual([r["id"] for r in rows], [42, 8])
+            self.assertEqual(rows[0]["poster"], "/anime-cover/bx42-cover.png")
+            self.assertEqual(directory.trending("anime"), rows)
+            outbound.assert_called_once()
+            document = json.loads(outbound.call_args.kwargs["body"])["query"]
+            self.assertIn("TRENDING_DESC", document)
+            self.assertIn("isAdult: false", document)
+            self.assertNotIn("search:", document)
+            response.getheader.return_value = "identity"
+            response.headers.get_content_type.return_value = "image/png"
+            response.read.return_value = b"\x89PNG\r\n\x1a\nexample"
+            self.assertEqual(directory.poster("bx42-cover.png")[1], "image/png")
+
+    def test_screen_rankings_have_bounded_metadata_posters_and_episodes(self):
+        directory = stream_client.Directory(None)
+        rows = [dict(id=f"tt{i:07}", name=f"Title {i}", type="series", releaseInfo="2024–",
+                     imdbRating="8.1", genres=["Adventure"], poster="https://other.invalid/hidden")
+                for i in range(1, 21)]
+        with patch("vpn_stream.request") as outbound:
+            for invalid in ("all", None, "../movie", ["movie"]):
+                with self.assertRaises(Hold):
+                    directory.trending(invalid)
+                with self.assertRaises(Hold):
+                    vpn_stream.trending(invalid)
+            outbound.assert_not_called()
+            response = outbound.return_value.__enter__.return_value
+            response.status = 200
+            response.headers.get_content_type.return_value = "application/json"
+            response.read.return_value = json.dumps({"metas": rows}).encode()
+            shows = directory.trending("series")
+            outbound.assert_called_once_with("https://cinemeta-catalogs.strem.io/top/catalog/series/top.json",
+                                             timeout=5)
+            self.assertEqual(len(shows), 12)
+            self.assertEqual(shows[-1]["title"], "Title 12")
+            self.assertEqual(shows[0]["score"], 81)
+            self.assertEqual(shows[0]["genres"], ["Adventure"])
+            self.assertNotIn("other.invalid", json.dumps(shows))
+            self.assertEqual(directory.screen_catalog.lookup(shows[0]["poster"])["id"], "tt0000001")
+            response.read.return_value = b'{"meta":{"type":"series","id":"tt0000001","videos":[]}}'
+            self.assertEqual(directory.seasons("tt0000001"), [])
+            with self.assertRaises(Hold):
+                directory.seasons("tt0000013")
+
+    def test_rankings_are_independent_and_recover_after_provider_failure(self):
+        directory = stream_client.Directory(None)
+        first = [dict(id="tt0000001", title="First", format="MOVIE")]
+        second = [dict(id="tt0000002", title="Second", format="MOVIE")]
+        with patch("stream_client.time") as timer, patch("vpn_stream.trending") as upstream:
+            upstream.side_effect = [first, TimeoutError, TimeoutError, second, TimeoutError]
+            timer.monotonic.return_value = 1
+            self.assertEqual(directory.trending("movie"), first)
+            with self.assertRaises(Hold):
+                directory.trending("series")
+            timer.monotonic.return_value = 800
+            self.assertEqual(directory.trending("movie"), first)
+            self.assertEqual(upstream.call_count, 2)
+            timer.monotonic.return_value = 902
+            self.assertEqual(directory.trending("movie"), first)
+            timer.monotonic.return_value = 920
+            self.assertEqual(directory.trending("movie"), first)
+            self.assertEqual(upstream.call_count, 3)
+            timer.monotonic.return_value = 965
+            self.assertEqual(directory.trending("movie"), second)
+            timer.monotonic.return_value = 90000
+            with self.assertRaises(Hold):
+                directory.trending("movie")
+            self.assertEqual(upstream.call_count, 5)
+
+    def test_rankings_no_external_requests_without_tunnel(self):
+        directory = stream_client.Directory(None)
+        with patch("vpn_stream.request") as outbound, patch("socket.if_nametoindex", side_effect=OSError):
+            for kind in ("series", "anime", "movie"):
+                with self.assertRaises(Hold):
+                    directory.trending(kind)
+            outbound.assert_not_called()
+
     def test_range_validation(self):
         for response in (Sample(302), Sample(200), Sample(mime="text/html"),
                          Sample(span="bytes 1-4/8"), Sample(span="bytes 0-3/3")):

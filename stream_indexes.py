@@ -1,0 +1,300 @@
+"""Private, direct-video stream indexes. All reads go through the supplied VPN reader."""
+from concurrent.futures import ThreadPoolExecutor, wait
+from itertools import zip_longest
+import json
+import re
+import secrets
+import time
+from urllib.parse import unquote
+
+import episode_guide
+from picks import RESOLUTION, QUALITY_NAMES
+from requests_db import integer
+from services import Hold, key, require
+from sources import _address
+
+MAX_INDEXES = 6
+MAX_RESULTS = 4
+MAX_LINKS = 256
+WAIT_SECONDS = 5
+IDLE_SECONDS = 600
+FAILED = "Stream indexes didn’t respond. Check the VPN and retry."
+MANIFEST = "Use a public HTTPS index address ending in /manifest.json without a query."
+
+
+def _json(read, endpoint, limit):
+    _address(endpoint)
+    raw = read(endpoint, limit)
+    require(isinstance(raw, bytes) and 0 < len(raw) <= limit)
+    data = json.loads(raw.decode("utf-8-sig"))
+    require(isinstance(data, dict))
+    return data
+
+
+def _routes(data):
+    resources = data.get("resources")
+    require(isinstance(resources, list))
+    routes = set()
+    for resource in resources[:64]:
+        if resource == "stream":
+            resource = {}
+        elif not isinstance(resource, dict) or resource.get("name") != "stream":
+            continue
+        types = resource.get("types", data.get("types"))
+        prefixes = resource.get("idPrefixes", data.get("idPrefixes", ["tt"]))
+        if not isinstance(types, list) or not isinstance(prefixes, list):
+            continue
+        for kind in ("movie", "series"):
+            if kind in types and "tt" in prefixes:
+                routes.add(kind)
+        if "series" in types and "tt" in prefixes and ("idPrefixes" in resource or "idPrefixes" in data):
+            routes.add("mapped-imdb")
+        for prefix in ("anilist", "kitsu"):
+            if prefix + ":" in prefixes:
+                for kind in ("series", "anime"):
+                    if kind in types:
+                        routes.add(prefix + "-" + kind)
+    require(routes)
+    return sorted(routes)
+
+
+def _selection(body):
+    """Only a source's declared catalog type determines a lookup. Never infer IDs from titles."""
+    ident = body.get("id")
+    if type(ident) is int and 0 < ident < 10**10:
+        ident = str(ident)
+    if not isinstance(ident, str):
+        return
+    imdb = re.fullmatch(r"tt[0-9]{7,10}", ident)
+    if "season" not in body and "episode" not in body:
+        return ("movie", ident, "") if imdb else None
+    season = integer(body.get("season"), 0, 999, "season")
+    episode = integer(body.get("episode"), 1, 9999, "episode")
+    label = f"S{season:02d}E{episode:02d}"
+    if imdb:
+        return "series", f"{ident}:{season}:{episode}", label
+    if re.fullmatch(r"[1-9][0-9]{0,9}", ident):
+        return "anilist", f"anilist:{ident}:{episode}", label
+
+
+def _resource(routes, kind):
+    if kind in ("anilist", "kitsu"):
+        return next((k for k in ("series", "anime") if kind + "-" + k in routes), None)
+    if kind == "mapped-imdb":
+        return "series" if "mapped-imdb" in routes else None
+    return kind if kind in routes else None
+
+
+def _alternatives(owner, video, season):
+    # Resolve only when an index explicitly supports an alternate identifier.
+    rows = owner.store.all("streams").values()
+    if not any(row["kind"] == "index" and not _resource(row["routes"], "anilist") and
+               (_resource(row["routes"], "kitsu") or _resource(row["routes"], "mapped-imdb"))
+               for row in rows):
+        return []
+    _, ident, number = video.split(":")
+    try:
+        mapping = episode_guide.guide(ident)
+    except Hold:
+        return []
+    episode = mapping["episodes"].get(number)
+    if not episode or episode["episode"] != int(number):
+        return []
+    alternatives = []
+    if mapping["kitsu"]:
+        alternatives.append(("kitsu", f"kitsu:{mapping['kitsu']}:{number}"))
+    if mapping["imdb"] and episode["season"] == int(season):
+        alternatives.append(("mapped-imdb", f"{mapping['imdb']}:{episode['season']}:{number}"))
+    return alternatives
+
+
+def _direct(item):
+    if not isinstance(item, dict) or not isinstance(item.get("url"), str):
+        return False
+    hints = item.get("behaviorHints", {})
+    if not isinstance(hints, dict):
+        return False
+    try:
+        raw = _address(item["url"]).path.lower()
+    except Hold:
+        return False
+    # Use the same raw suffix as the relay. Encoded extensions must not change playback paths.
+    hls = raw.endswith(".m3u8")
+    for fields in (item, hints):
+        if fields.get("notWebReady", False) is not False and not (
+                hls and fields is hints and fields["notWebReady"] is True):
+            return False
+        for field in fields:
+            name = field.lower().replace("-", "").replace("_", "")
+            if name.startswith(("proxy", "drm", "license")) or name.endswith("headers") or name in {
+                "infohash", "fileidx", "ytid", "externalurl", "sources", "cookies", "cookie", "torrent",
+                "magnet", "referer", "referrer", "authorization", "useragent", "origin", "keysystem"
+            }:
+                return False
+    mime = item.get("mimeType", item.get("contentType", ""))
+    if not isinstance(mime, str):
+        return False
+    mime = mime.partition(";")[0].strip().lower()
+    if hls:
+        return mime in ("", "application/vnd.apple.mpegurl", "application/x-mpegurl",
+                        "application/mpegurl", "audio/mpegurl", "audio/x-mpegurl")
+    if mime and mime != "video/mp4":
+        return False
+    # Extensionless endpoints require an explicit media hint. The player still probes the bytes.
+    path = unquote(raw).lower()
+    if path.endswith(".mp4"):
+        return True
+    leaf = path.rsplit("/", 1)[-1]
+    if not leaf or "." in leaf:
+        return False
+    if re.search(r"/(?:embed|watch|page|player|playlist|torrent|magnet|hls)(?:/|$)", path):
+        return False
+    return mime == "video/mp4" or hints.get("notWebReady") is False
+
+
+def _choices(data):
+    streams = data.get("streams")
+    require(isinstance(streams, list))
+    choices = {}
+    for item in streams[:80]:
+        if not _direct(item) or item["url"] in choices:
+            continue
+        # Only canonical tags from these untrusted strings can reach the UI.
+        text = " ".join(value[:128] for name in ("title", "name", "description")
+                        if isinstance(value := item.get(name), str)).casefold()
+        resolutions = {QUALITY_NAMES.get(q, q) for q in RESOLUTION.findall(text)}
+        quality = next(iter(resolutions)) if len(resolutions) == 1 else ""
+        tags = []
+        if re.search(r"\bsub(?:bed|s|titles?)?\b", text):
+            tags.append("Sub")
+        if re.search(r"\bdub(?:bed|s)?\b", text):
+            tags.append("Dub")
+        choices[item["url"]] = (quality, " + ".join(tags))
+        if len(choices) == MAX_RESULTS:
+            break
+    return choices
+
+
+class Indexes:
+    """The owning Streams lock guards all state except a VPN read outside the lock."""
+    def __init__(self, owner, limit):
+        self.owner = owner
+        self.limit = limit
+        self.pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="stream-index")
+        self.pending = {}
+        self.cache = {}
+        self.links = {}
+
+    def configure(self, row):
+        address = _address(row["url"])
+        require(address.path.endswith("/manifest.json") and "?" not in row["url"], MANIFEST)
+        try:
+            data = _json(self.owner.read, row["url"], self.limit)
+            require(not data.get("behaviorHints", {}).get("configurationRequired"))
+            routes = _routes(data)
+        except Exception:
+            raise Hold("Couldn’t load this index. Check the VPN and use a compatible stream manifest.") from None
+        row.update(routes=routes, revision=secrets.token_hex(8), items={}, error="")
+
+    def discard(self, source):
+        self.cache = {k: v for k, v in self.cache.items() if k[0] != source}
+        self.links = {k: v for k, v in self.links.items() if v[0][0] != source}
+
+    def _prune(self, now):
+        self.cache = {k: v for k, v in self.cache.items() if now - v[0] < (120 if v[1] is not None else 10)}
+        self.links = {k: v for k, v in self.links.items() if v[1] > now}
+
+    def current(self):
+        with self.owner.lock:
+            self._prune(time.monotonic())
+            return [dict(v[3]) for v in self.links.values()]
+
+    def resolve(self, ident):
+        with self.owner.lock:
+            now = time.monotonic()
+            self._prune(now)
+            if ident in self.links:
+                target, _, link, row = self.links.pop(ident)
+                self.links[ident] = (target, now + IDLE_SECONDS, link, row)
+                return link
+
+    def _fetch(self, row, target):
+        source, kind, video = target
+        endpoint = row["url"][:-len("manifest.json")] + f"stream/{kind}/{video}.json"
+        try:
+            choices = _choices(_json(self.owner.read, endpoint, self.limit))
+        except Exception:
+            choices = None
+        with self.owner.lock:
+            self.pending.pop(target, None)
+            active = self.owner.store.all("streams").get(source)
+            if active and active.get("revision") == row["revision"]:
+                if choices is not None:
+                    # A fresh response supersedes any retired signed link for this exact video.
+                    self.links = {k: v for k, v in self.links.items() if v[0] != target or v[2] in choices}
+                self.cache.pop(target, None)
+                self.cache[target] = (time.monotonic(), choices)
+                if len(self.cache) > 64:
+                    del self.cache[next(iter(self.cache))]
+
+    def lookup(self, body):
+        selection = _selection(body)
+        if not selection:
+            return []
+        kind, video, code = selection
+        title = body.get("title")
+        require(isinstance(title, str) and 0 < len(title.strip()) <= 160, "Check the title.")
+        year = body.get("year")
+        year = integer(year, 1900, 2099, "year") if year not in (None, "") else ""
+        selectors = [(kind, video)]
+        if kind == "anilist":
+            selectors.extend(_alternatives(self.owner, video, body["season"]))
+        targets, tasks = [], []
+        with self.owner.lock:
+            now = time.monotonic()
+            self._prune(now)
+            sources = self.owner.store.all("streams").values()
+            for row in sorted(sources, key=lambda source: source["name"].casefold()):
+                if row["kind"] != "index":
+                    continue
+                for prefix, candidate in selectors:
+                    resource = _resource(row["routes"], prefix)
+                    if resource:
+                        break
+                else:
+                    continue
+                source = row["id"]
+                target = (source, resource, candidate)
+                targets.append((target, row["name"]))
+                cached = self.cache.get(target)
+                if cached and (not body.get("refresh") or now - cached[0] < 5):
+                    continue
+                if target in self.pending:
+                    tasks.append(self.pending[target])
+                elif (len(self.pending) < MAX_INDEXES and sum(k[0] == source for k in self.pending) < 2
+                      and sum(k[0] == source and now - v[0] < 5 for k, v in self.cache.items()) < 6):
+                    self.pending[target] = self.pool.submit(self._fetch, row, target)
+                    tasks.append(self.pending[target])
+        if tasks:
+            wait(tasks, timeout=WAIT_SECONDS)
+        groups = []
+        with self.owner.lock:
+            now = time.monotonic()
+            for target, name in targets:
+                _, choices = self.cache.get(target, (0, None))
+                if choices is None:
+                    continue
+                results = []
+                groups.append(results)
+                for link, (quality, language) in choices.items():
+                    ident = key((target, link))
+                    item = dict(id=ident, title=title, source=name, kind="Stream", episode=code,
+                                year=year, language=language, quality=quality)
+                    self.links.pop(ident, None)
+                    self.links[ident] = (target, now + IDLE_SECONDS, link, item)
+                    results.append(item)
+            while len(self.links) > MAX_LINKS:
+                del self.links[next(iter(self.links))]
+        require(not targets or groups, FAILED)
+        # Let each index offer one candidate before filling the remaining probe slots.
+        return [row for batch in zip_longest(*groups) for row in batch if row]
