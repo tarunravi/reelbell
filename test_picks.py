@@ -2,7 +2,7 @@
 from copy import deepcopy
 import unittest
 
-from picks import rank_releases, season_episode
+from picks import find_releases, rank_releases, season_episode
 from services import Hold
 
 
@@ -56,6 +56,52 @@ class TestPicks(unittest.TestCase):
         result = rank_releases(rows, "Winter Night", absolute=182)
         self.assertEqual({r["id"] for r in result}, {"182v2", "Ep 182"})
 
+    def test_absolute_mapping_is_precise(self):
+        titles = [
+            "One Piece S05E03 1080p", "[Team] One Piece - 063v2 [1080p]",
+            "One Piece (1999) S05E03 720p", "One Piece - EP0063 1080p",
+            "One Piece (2023) S05E03", "One Piece S01E63", "One Piece S05E03.5",
+            "One Piece S05E03 (Live Action)", "One Piece - 063 [Remake]",
+            "[Live Action] One Piece - 63", "[2023] One Piece S05E03",
+            "The One Piece - 063", "One Piece Film Red - 63", "One Piece - 1063",
+            "One Piece S02 (063-077) 480p", "One Piece Season 02 (063-077) 480p",
+            "[Group] One Piece 054-063 DVDRip", "[Group] One Piece - 982 [0637CBE1].mkv",
+            "One Piece - 63-64", "One Piece - 63 [Batch]",
+        ]
+        result = rank_releases([offer(t, t) for t in titles], "One Piece",
+                               season=5, episode=3, absolute=63, year=1999)
+        self.assertEqual({r["title"] for r in result}, set(titles[:4]))
+
+    def test_targeted_queries_still_require_exact_match(self):
+        searches = []
+        def search(query):
+            searches.append(query)
+            return {
+                "One Piece": [offer("One Piece - 1181 [1080p]")],
+                "One Piece 63": [offer("One Piece - 1063 [1080p]")],
+                "One Piece S05E03": [offer("One Piece S05E03 [720p]")],
+                "One Piece 063": [offer("One Piece - 063 [1080p]")],
+            }.get(query, [])
+        row, = find_releases(search, "One Piece", season=5, episode=3, absolute=63, quality="1080p")
+        self.assertEqual(row["quality"], "1080p")
+        self.assertEqual(searches, ["One Piece", "One Piece 63", "One Piece S05E03", "One Piece 063"])
+        searches.clear()
+        self.assertTrue(find_releases(search, "One Piece", season=23, episode=26, absolute=1181))
+        self.assertEqual(searches, ["One Piece"])
+        searches.clear()
+        self.assertFalse(find_releases(search, "One Piece", season=5, episode=4))
+        self.assertEqual(searches, ["One Piece", "One Piece S05E04"])
+
+    def test_movie_and_alias_search(self):
+        def search(query):
+            return {"Solstice": [offer("Solstice (2022) 1080p")],
+                    "Solstice 2026": [offer("Solstice (2026) 1080p")],
+                    "冬の夜": [offer("冬の夜 2x12 [1920x1080].mp4")]}.get(query, [])
+        row, = find_releases(search, "Solstice", year=2026)
+        self.assertEqual(row["title"], "Solstice (2026) 1080p")
+        self.assertTrue(find_releases(search, "Winter Night", season=2, episode=12, aliases=["冬の夜"]))
+        self.assertFalse(find_releases(search, "Winter Night", season=2, episode=10, aliases=["冬の夜"]))
+
     def test_movie_year_and_sequels(self):
         rows = [offer(f"Polar Day {suffix} 1080p", suffix) for suffix in
                 ("2020", "1998", "", "Two 2020", "S01E01", "2020 S01E01", "2020 Trailer")]
@@ -79,3 +125,5 @@ class TestPicks(unittest.TestCase):
                         {"season": 1, "episode": False}, {"year": 3}):
             with self.assertRaises(Hold):
                 rank_releases([], "Solstice", **options)
+            with self.assertRaises(Hold):
+                find_releases(self.fail, "Solstice", **options)

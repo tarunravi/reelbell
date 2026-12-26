@@ -345,6 +345,156 @@ def seasons(ident):
     return rows
 
 
+GUIDE_LIMIT = 8 * 1024**2
+TITLE_ART = re.compile(
+    r"https://(?:s4\.anilist\.co/file/anilistcdn/(?:media/anime/banner|staff/medium)/"
+    r"[A-Za-z0-9_-]{1,100}\.(?:jpg|jpeg|png|webp)"
+    r"|images\.metahub\.space/background/medium/tt[0-9]{7,10}/img"
+    r"|static\.tvmaze\.com/uploads/images/medium_portrait/[0-9]{1,7}/[0-9]{1,10}\.(?:jpg|jpeg|png|webp))"
+)
+
+
+def anime_id(value):
+    if isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,8}", value):
+        value = int(value)
+    require(type(value) is int and 0 < value < 10**9, "Invalid AniList ID.")
+    return value
+
+
+def _metadata_bytes(response, limit):
+    require(response.status == 200 and response.headers.get_content_type() == "application/json")
+    require(response.getheader("Content-Encoding", "identity") == "identity")
+    if response.length is not None:
+        require(0 < response.length <= limit)
+    data = response.read(limit + 1)
+    require(0 < len(data) <= limit)
+    return data
+
+
+def guide(ident):
+    # Long-running series can exceed the normal feed cap. Only this exact
+    # endpoint gets the larger budget. Never follow redirects or supplied links.
+    with request(f"https://api.ani.zip/mappings?anilist_id={anime_id(ident)}") as response:
+        return _metadata_bytes(response, GUIDE_LIMIT)
+
+
+def _name(value, limit=100):
+    text = plain(value, limit)
+    return "" if re.search(r"[<>\\\x00-\x1f]|://|[?&]\w+=", text) else text
+
+
+def _list(value):
+    return value if isinstance(value, list) else []
+
+
+def _field(obj, *path):
+    for key in path:
+        if not isinstance(obj, dict):
+            return None
+        obj = obj.get(key)
+    return obj
+
+
+def _art(value):
+    return value if isinstance(value, str) and TITLE_ART.fullmatch(value) else ""
+
+
+def title_art(address):
+    require(_art(address))
+    return _picture(address)
+
+
+TITLE_QUERY = """query Title($id: Int!) {
+  Media(id: $id, type: ANIME, isAdult: false) {
+    id isAdult description(asHtml: false) duration countryOfOrigin bannerImage
+    studios(isMain: true) { nodes { name } }
+    staff(sort: [RELEVANCE], perPage: 12) { edges { role node { name { full } } } }
+    characters(sort: [ROLE, RELEVANCE], perPage: 12) {
+      edges { node { name { full } } voiceActors(language: JAPANESE) { name { full } image { medium } } }
+    }
+  }
+}"""
+
+
+def _anime_info(ident):
+    body = json.dumps({"query": TITLE_QUERY, "variables": {"id": ident}}).encode()
+    with request("https://graphql.anilist.co/", body=body) as response:
+        row = json.loads(_metadata_bytes(response, 512 * 1024))["data"]["Media"]
+    require(isinstance(row, dict) and type(row.get("id")) is int and row["id"] == ident
+            and row.get("isAdult") is False)
+    cast, directors, studios = [], [], []
+    for edge in _list(_field(row, "characters", "edges"))[:12]:
+        role = _name(_field(edge, "node", "name", "full"))
+        for actor in _list(_field(edge, "voiceActors"))[:1]:
+            name = _name(_field(actor, "name", "full"))
+            if name and role:
+                photo = _art(_field(actor, "image", "medium"))
+                cast.append(dict(name=name, role=role, photo=photo))
+    for edge in _list(_field(row, "staff", "edges"))[:12]:
+        if re.match(r"^(?:Series )?Director(?:$| \()", _name(_field(edge, "role"))):
+            name = _name(_field(edge, "node", "name", "full"))
+            if name and name not in directors:
+                directors.append(name)
+    for node in _list(_field(row, "studios", "nodes"))[:5]:
+        if name := _name(_field(node, "name")):
+            studios.append(name)
+    minutes = row.get("duration")
+    runtime = f"{minutes} min" if type(minutes) is int and 0 < minutes < 1440 else ""
+    return dict(cast=cast, castCredit="AniList", directors=directors, studios=studios,
+                backdrop=_art(row.get("bannerImage")), synopsis=_name(row.get("description"), 1800),
+                runtime=runtime, country=_name(row.get("countryOfOrigin"), 40), rating="")
+
+
+def _tv_cast(ident):
+    # TVmaze's documented IMDb lookup returns 301. Extract the numeric match
+    # but build our own fixed-origin cast request. No redirect is followed.
+    with request("https://api.tvmaze.com/lookup/shows?imdb=" + ident, timeout=3) as response:
+        require(response.status == 301)
+        match = re.fullmatch(r"https://api\.tvmaze\.com/shows/([1-9][0-9]{0,8})",
+                             response.getheader("Location", ""))
+        require(match)
+    with request(f"https://api.tvmaze.com/shows/{match[1]}/cast", timeout=3) as response:
+        rows = json.loads(_metadata_bytes(response, 1024 * 1024))
+    cast = []
+    for row in _list(rows)[:12]:
+        person = _field(row, "person")
+        name = _name(_field(person, "name"))
+        if name:
+            cast.append(dict(name=name, role=_name(_field(row, "character", "name")),
+                             photo=_art(_field(person, "image", "medium"))))
+    return cast
+
+
+def _screen_info(ident, kind):
+    require(kind in ("series", "movie") and isinstance(ident, str) and SCREEN_ID.fullmatch(ident))
+    with request(f"https://v3-cinemeta.strem.io/meta/{kind}/{ident}.json") as response:
+        row = json.loads(_metadata_bytes(response, 8 * 1024 * 1024))["meta"]
+    require(isinstance(row, dict) and row.get("id") == ident and row.get("type") == kind and
+            not row.get("isAdult") and "Adult" not in _list(row.get("genres")))
+    cast, credit = [], "Cinemeta"
+    if kind == "series":
+        try:
+            cast = _tv_cast(ident)
+        except (Hold, OSError, ValueError, TypeError, http.client.HTTPException):
+            pass  # Cinemeta still supplies names if the optional photo lookup fails.
+    if cast:
+        credit = "TVmaze"
+    else:
+        cast = [dict(name=name, role="", photo="") for value in _list(row.get("cast"))[:12]
+                if (name := _name(value))]
+    directors = [name for value in _list(row.get("director"))[:5] if (name := _name(value))]
+    return dict(cast=cast, castCredit=credit, directors=directors, studios=[],
+                backdrop=f"https://images.metahub.space/background/medium/{ident}/img",
+                synopsis=_name(row.get("description"), 1800), runtime=_name(row.get("runtime"), 40),
+                country=_name(row.get("country")), rating=_name(row.get("certification"), 20))
+
+
+def title_info(ident, kind):
+    if kind == "anime":
+        return _anime_info(anime_id(ident))
+    return _screen_info(ident, kind)
+
+
 def video_meta(response, requested):
     require(response.status == (206 if requested else 200))
     require(response.headers.get_content_type() == "video/mp4")
@@ -396,8 +546,18 @@ def serve(sock):
             return send(sock, {"rows": screen(payload["query"])})
         if op == "seasons":
             return send(sock, {"rows": seasons(payload["ident"])})
-        if op in ("cover", "screen_cover"):
-            if op == "cover":
+        if op == "guide":
+            data = guide(payload["ident"])
+            send(sock, {"size": len(data)})
+            sent = True
+            sock.sendall(data)
+            return
+        if op == "title_info":
+            return send(sock, {"info": title_info(payload["ident"], payload["kind"])})
+        if op in ("cover", "screen_cover", "title_art"):
+            if op == "title_art":
+                data, mime = title_art(payload["address"])
+            elif op == "cover":
                 data, mime = cover(payload["filename"])
             else:
                 data, mime = screen_cover(payload["ident"])

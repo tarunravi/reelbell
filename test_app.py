@@ -355,6 +355,20 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.app.staged(job)["episode"], "S01E03")
         self.assertEqual(self.app.staged(job)["title"], "Polar Day")
 
+    def test_display_episode_guard_also_catches_absolute_releases(self):
+        self.feed = self.feed.replace(TITLE.encode(), b"Polar Day - 003 [1080p]")
+        spec = dict(title="Polar Day", season=1, episode=3)
+        row = self.request("/api/download", spec)
+        record = self.app.requests.rows()[row["id"]]
+        offer = record["ranked"][0]
+        # The original release has an absolute episode marker rather than SxxExx.
+        self.assertEqual(offer["title"], "Polar Day - 003 [1080p]")
+        self.app.store.put("jobs", "old", dict(episodeKey="polar day s01e03"))
+        self.app.tickets["fixture"] = (10**10, offer, self.meta, self.digest, NAME, self.size)
+        with self.assertRaisesRegex(Hold, "Episode already submitted"):
+            self.app.confirm("fixture", row["id"])
+        self.assertFalse(self.jobs)
+
     def test_retry_verifies_existing_file_only(self):
         spec = dict(title="Polar Day", season=1, episode=3)
         row = self.request("/api/download", spec)

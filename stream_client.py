@@ -6,8 +6,9 @@ import threading
 import time
 from contextlib import contextmanager
 
-from services import Hold, require
-from vpn_stream import COVER_FILE, COVER_LIMIT, RANGE, RANKING_KINDS, RANKING_SIZE, SCREEN_ID
+from services import Hold, key, require
+from vpn_stream import (COVER_FILE, COVER_LIMIT, GUIDE_LIMIT, RANGE, RANKING_KINDS, RANKING_SIZE,
+                        SCREEN_ID, TITLE_ART, anime_id)
 
 UNAVAILABLE = "The streaming VPN or provider is unavailable. Check the VPN and try again."
 
@@ -32,6 +33,15 @@ def channel(op, **params):
 def read_feed(url, limit):
     with channel("feed", url=url) as (meta, source):
         require(0 < meta["size"] <= limit, "The video feed is too large.")
+        data = source.read(meta["size"])
+        require(len(data) == meta["size"], UNAVAILABLE)
+        return data
+
+
+def read_guide(ident, limit):
+    require(type(limit) is int and 0 < limit <= GUIDE_LIMIT)
+    with channel("guide", ident=anime_id(ident)) as (meta, source):
+        require(0 < meta["size"] <= limit, "The episode guide is too large.")
         data = source.read(meta["size"])
         require(len(data) == meta["size"], UNAVAILABLE)
         return data
@@ -112,6 +122,9 @@ class Directory:
         self.screen_catalog = Catalog("screen")
         self.ranking_locks = {kind: threading.Lock() for kind in RANKING_KINDS}
         self.retry_after = {}
+        self.info_lock = threading.Lock()
+        self.info_locks = [threading.Lock() for _ in range(4)]
+        self.details = {}
 
     def status(self, check=False):
         try:
@@ -185,3 +198,50 @@ class Directory:
                     "Search for this series again.")
         with channel("seasons", ident=ident) as (meta, _):
             return meta["rows"]
+
+    def title_info(self, body):
+        ident = body.get("id")
+        if isinstance(ident, str) and SCREEN_ID.fullmatch(ident):
+            catalog = self.screen_catalog
+        else:
+            ident = anime_id(ident)
+            catalog = self.anime_catalog
+        with catalog.lock:
+            row = next((r for r in catalog.known_rows() if r.get("id") == ident), None)
+            require(row, "Search for this title again.")
+            kind = "anime" if catalog is self.anime_catalog else row["format"].lower()
+        # Coalesce duplicate requests for the same title. Never hold the catalog
+        # lock or block unrelated artwork while a provider request is in flight.
+        token = key(ident)
+        with self.info_locks[int(token[0], 16) % len(self.info_locks)]:
+            with self.info_lock:
+                cached = self.details.get(ident)
+            if cached and time.monotonic() - cached[0] < 3600:
+                return cached[1]
+            pictures = {}
+
+            def local(address):
+                if isinstance(address, str) and TITLE_ART.fullmatch(address):
+                    token = key(address)
+                    pictures[token] = address
+                    return "/title-art/" + token
+                return ""
+
+            with channel("title_info", ident=ident, kind=kind) as (meta, _):
+                info = meta["info"]
+                info["backdrop"] = local(info["backdrop"])
+                for person in info["cast"]:
+                    person["photo"] = local(person["photo"])
+            with self.info_lock:
+                self.details.pop(ident, None)
+                self.details[ident] = (time.monotonic(), info, pictures)
+                if len(self.details) > 48:
+                    del self.details[next(iter(self.details))]
+            return info
+
+    def title_art(self, token):
+        require(isinstance(token, str) and len(token) == 32, "Unknown title artwork.")
+        with self.info_lock:
+            address = next((art[token] for _, _, art in self.details.values() if token in art), None)
+        require(address, "Unknown title artwork.")
+        return _poster("title_art", address=address)

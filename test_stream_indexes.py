@@ -103,6 +103,32 @@ class IndexTests(unittest.TestCase):
         with self.assertRaises(Hold):
             self.streams.resolve(item["id"])
 
+    def test_bare_anilist_prefix_and_usable_native_id_skip_alternates(self):
+        self.read.return_value = data(dict(resources=["stream"], types=["anime"],
+                                           idPrefixes=["anilist", "kitsu"]))
+        self.streams.add(SOURCE)
+        self.read.return_value = data(RESULT)
+        with patch("stream_indexes.episode_guide.guide") as guide:
+            item, = self.streams.index_items(dict(SERIES, id=12345))
+            guide.assert_not_called()
+        self.assertEqual(item["source"], SOURCE["name"])
+        self.read.assert_called_with(BASE + "stream/anime/anilist:12345:7.json", FEED_LIMIT)
+        self.assertEqual(self.read.call_count, 2)
+
+    def test_setup_notices_and_root_queries_are_not_media(self):
+        self.streams.add(SOURCE)
+        bad = [dict(url=BASE + "notice.mp4", **{field: text}) for field, text in (
+            ("name", "You must sign in to play"), ("title", "Subscription required"),
+            ("description", "Setup required"), ("title", "Please configure this addon"))]
+        bad.extend([dict(url="https://media.invalid/?id=1", mimeType="video/mp4"),
+                    dict(url="https://media.invalid/?id=2", behaviorHints={"notWebReady": False})])
+        good = [dict(url=BASE + "sub.mp4", description="Legendado 720p"),
+                dict(url=BASE + "dub.m3u8", name="DUBLADO 1080p")]
+        self.read.return_value = data(dict(streams=bad + good))
+        matches = self.streams.index_items(SERIES)
+        self.assertEqual([(item["language"], item["quality"]) for item in matches],
+                         [("Sub · PT", "720p"), ("Dub · PT", "1080p")])
+
     def test_reject_invalid_and_incompatible_manifests(self):
         for url in ("https://127.0.0.1/manifest.json", "http://index.invalid/manifest.json",
                     BASE + "anything.json", BASE + "manifest.json?auth=private"):
@@ -148,6 +174,19 @@ class IndexTests(unittest.TestCase):
             invalid.append(dict(url=url, behaviorHints={"notWebReady": True, field: "private"}))
         self.read.return_value = data(dict(streams=invalid))
         self.assertEqual(self.streams.index_items(SERIES), [])
+
+    def test_relay_only_mp4_requires_matching_format_and_no_headers(self):
+        self.streams.add(SOURCE)
+        hints = dict(notWebReady=True, filename="Show.mp4")
+        self.read.return_value = data(dict(streams=[
+            dict(url=BASE + "wrong.mp4", behaviorHints=dict(hints, filename="clip.mkv")),
+            dict(url=BASE + "other", behaviorHints=hints),
+            dict(url=BASE + "header.mp4", behaviorHints=dict(hints, proxyHeaders={})),
+            dict(url=BASE + "fake.mp4", behaviorHints=hints, mimeType="text/html"),
+            dict(url=URL, behaviorHints=hints)]))
+        row, = self.streams.index_items(SERIES)
+        self.assertEqual(self.streams.resolve(row["id"]), URL)
+        self.assertNotIn("filename", row)
 
     def test_ignore_non_media_and_special_requests(self):
         self.streams.add(SOURCE)

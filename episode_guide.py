@@ -7,14 +7,17 @@ import re
 import threading
 import time
 import unicodedata
+from urllib.parse import quote
 
 from services import Hold, require
 import stream_client
+from streams import FEED_LIMIT
 
-LIMIT = 1024 * 1024
+LIMIT = stream_client.GUIDE_LIMIT
 UNAVAILABLE = "Episode names are unavailable. Try again shortly."
 _cache = {}
 _pending = {}
+_partial = {}
 _lock = threading.Lock()
 _pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="episode-guide")
 
@@ -42,7 +45,39 @@ def _title(value):
     return text
 
 
-def _parse(raw, ident):
+def _cinemeta(path):
+    raw = stream_client.read_feed("https://v3-cinemeta.strem.io/" + path, FEED_LIMIT)
+    require(isinstance(raw, bytes) and 0 < len(raw) <= FEED_LIMIT)
+    return json.loads(raw.decode("utf-8-sig"))
+
+
+def _series(row, title):
+    if not isinstance(row, dict) or row.get("type") != "series" or row.get("isAdult") or row.get("adult"):
+        return False
+    genres = row.get("genres", [])
+    return (isinstance(genres, list) and not any(str(g).strip().casefold() == "adult" for g in genres)
+            and _title(row.get("name")).casefold() == title.casefold())
+
+
+def _verified_imdb(title, ids, deadline):
+    if time.monotonic() >= deadline:
+        return
+    matches = _cinemeta("catalog/series/top/search=" + quote(title, safe="") + ".json")["metas"]
+    require(isinstance(matches, list))
+    candidates = [row for row in matches if _series(row, title)]
+    require(len(candidates) == 1)
+    ident = candidates[0].get("id")
+    require(isinstance(ident, str) and re.fullmatch(r"tt[0-9]{7,10}", ident))
+    if time.monotonic() >= deadline:
+        return
+    meta = _cinemeta("meta/series/" + ident + ".json")["meta"]
+    require(_series(meta, title) and meta.get("id") == ident)
+    # The name is only a lookup key. Every supplied provider ID must independently agree.
+    require(ids and all(_number(meta.get(key)) == value for key, value in ids.items()))
+    return ident
+
+
+def _parse(raw, ident, *, deadline=None):
     require(isinstance(raw, bytes) and 0 < len(raw) <= LIMIT)
     data = json.loads(raw.decode("utf-8-sig"))
     mappings = data["mappings"]
@@ -57,22 +92,43 @@ def _parse(raw, ident):
             continue
         season = _number(row.get("seasonNumber"), 999)
         episode = _number(row.get("episodeNumber"), 9999)
-        names = row.get("title")
-        if not season or episode != number or not isinstance(names, dict):
+        absolute = _number(row.get("absoluteEpisodeNumber"), 9999)
+        # Ani.zip keys may be season-local (8 → 178) or absolute (63 → S05E03).
+        if not season or not episode or number not in (episode, absolute):
             continue
+        names = row.get("title")
+        names = names if isinstance(names, dict) else {}
         title = _title(names.get("en")) or _title(names.get("x-jat")) or _title(names.get("ja"))
-        if title:
+        if title or absolute:
             episodes[key] = dict(title=title, season=season, episode=episode)
-    return dict(episodes=episodes, imdb=imdb, kitsu=_number(mappings.get("kitsu_id")))
+            if absolute:
+                episodes[key]["absolute"] = absolute
+    result = dict(episodes=episodes, imdb=imdb, kitsu=_number(mappings.get("kitsu_id")))
+    if deadline is not None and mappings.get("imdb_id") is None and mappings.get("type") == "TV":
+        titles = data.get("titles")
+        title = _title(titles.get("en")) if isinstance(titles, dict) else ""
+        ids = {field: _number(mappings[key]) for key, field in
+               (("themoviedb_id", "moviedb_id"), ("thetvdb_id", "tvdb_id")) if mappings.get(key) is not None}
+        if title and ids and all(ids.values()):
+            # A slow optional lookup must never hide a valid Kitsu route from a waiting caller.
+            with _lock:
+                _partial[ident] = result
+            try:
+                result = dict(result, imdb=_verified_imdb(title, ids, deadline))
+            except Exception:
+                pass
+    return result
 
 
 def _fetch(ident):
     try:
-        data = _parse(stream_client.read_feed(f"https://api.ani.zip/mappings?anilist_id={ident}", LIMIT), ident)
+        deadline = time.monotonic() + 6
+        data = _parse(stream_client.read_guide(ident, LIMIT), ident, deadline=deadline)
     except Exception:
         data = None
     with _lock:
         _pending.pop(ident, None)
+        _partial.pop(ident, None)
         _cache.pop(ident, None)
         _cache[ident] = (time.monotonic() + (900 if data else 30), data)
         if len(_cache) > 32:
@@ -80,8 +136,8 @@ def _fetch(ident):
     return data
 
 
-def guide(ident):
-    ident = _number(ident)
+def guide(ident, *, timeout=9):
+    ident = _number(ident, 999999999)
     require(ident, "Choose a valid AniList series.")
     with _lock:
         expires, cached = _cache.get(ident, (0, None))
@@ -92,9 +148,19 @@ def guide(ident):
             require(len(_pending) < 4, UNAVAILABLE)
             _pending[ident] = _pool.submit(_fetch, ident)
         future = _pending[ident]
+    # Reserve part of the caller's budget for Kitsu when only the optional
+    # Cinemeta lookup is still running. A slow guide still gets its full budget.
+    deadline = time.monotonic() + timeout
     try:
-        result = future.result(timeout=3)
+        result = future.result(timeout=min(6, timeout * .75))
     except TimeoutError:
-        raise Hold(UNAVAILABLE) from None
+        with _lock:
+            result = _partial.get(ident)
+        if result is None:
+            try:
+                result = future.result(timeout=max(0, deadline - time.monotonic()))
+            except TimeoutError:
+                with _lock:
+                    result = _partial.get(ident)
     require(result, UNAVAILABLE)
     return deepcopy(result)

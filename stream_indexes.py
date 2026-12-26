@@ -1,5 +1,5 @@
 """Private, direct-video stream indexes. All reads go through the supplied VPN reader."""
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from itertools import zip_longest
 import json
 import re
@@ -16,7 +16,7 @@ from sources import _address
 MAX_INDEXES = 6
 MAX_RESULTS = 4
 MAX_LINKS = 256
-WAIT_SECONDS = 5
+WAIT_SECONDS = 9
 IDLE_SECONDS = 600
 FAILED = "Stream indexes didn’t respond. Check the VPN and retry."
 MANIFEST = "Use a public HTTPS index address ending in /manifest.json without a query."
@@ -50,7 +50,7 @@ def _routes(data):
         if "series" in types and "tt" in prefixes and ("idPrefixes" in resource or "idPrefixes" in data):
             routes.add("mapped-imdb")
         for prefix in ("anilist", "kitsu"):
-            if prefix + ":" in prefixes:
+            if prefix in prefixes or prefix + ":" in prefixes:
                 for kind in ("series", "anime"):
                     if kind in types:
                         routes.add(prefix + "-" + kind)
@@ -85,26 +85,23 @@ def _resource(routes, kind):
     return kind if kind in routes else None
 
 
-def _alternatives(owner, video, season):
-    # Resolve only when an index explicitly supports an alternate identifier.
-    rows = owner.store.all("streams").values()
-    if not any(row["kind"] == "index" and not _resource(row["routes"], "anilist") and
-               (_resource(row["routes"], "kitsu") or _resource(row["routes"], "mapped-imdb"))
-               for row in rows):
-        return []
+def _alternatives(video, season, deadline):
     _, ident, number = video.split(":")
     try:
-        mapping = episode_guide.guide(ident)
+        mapping = episode_guide.guide(ident, timeout=max(0, deadline - time.monotonic()))
     except Hold:
         return []
     episode = mapping["episodes"].get(number)
-    if not episode or episode["episode"] != int(number):
+    if not episode or int(number) not in (episode["episode"], episode.get("absolute")):
         return []
     alternatives = []
+    # Kitsu follows the AniList entry's numbering. IMDb always uses season-local numbers.
     if mapping["kitsu"]:
         alternatives.append(("kitsu", f"kitsu:{mapping['kitsu']}:{number}"))
-    if mapping["imdb"] and episode["season"] == int(season):
-        alternatives.append(("mapped-imdb", f"{mapping['imdb']}:{episode['season']}:{number}"))
+    local_match = episode["season"] == int(season) and episode["episode"] == int(number)
+    absolute_match = int(season) == 1 and episode.get("absolute") == int(number)
+    if mapping["imdb"] and (local_match or absolute_match):
+        alternatives.append(("mapped-imdb", f"{mapping['imdb']}:{episode['season']}:{episode['episode']}"))
     return alternatives
 
 
@@ -120,9 +117,13 @@ def _direct(item):
         return False
     # Use the same raw suffix as the relay. Encoded extensions must not change playback paths.
     hls = raw.endswith(".m3u8")
+    # Some indexes mark a direct MP4 as server-only (e.g. no browser CORS).
+    # Require two explicit format signals. No upstream headers are forwarded.
+    filename = hints.get("filename")
+    mp4 = raw.endswith(".mp4") and isinstance(filename, str) and filename.lower().endswith(".mp4")
     for fields in (item, hints):
         if fields.get("notWebReady", False) is not False and not (
-                hls and fields is hints and fields["notWebReady"] is True):
+                (hls or mp4) and fields is hints and fields["notWebReady"] is True):
             return False
         for field in fields:
             name = field.lower().replace("-", "").replace("_", "")
@@ -186,14 +187,20 @@ def _choices(data):
         # Only canonical tags from these untrusted strings can reach the UI.
         text = " ".join(value[:128] for name in ("title", "name", "description")
                         if isinstance(value := item.get(name), str)).casefold()
+        if re.search(r"\b(?:you must sign in|sign in to|subscription required|requires? a subscription|"
+                     r"setup required|configuration required|please configure|configure (?:this|the) add-?on)\b", text):
+            continue
         resolutions = {QUALITY_NAMES.get(q, q) for q in RESOLUTION.findall(text)}
         quality = next(iter(resolutions)) if len(resolutions) == 1 else ""
         tags = []
-        if re.search(r"\bsub(?:bed|s|titles?)?\b", text):
+        if re.search(r"\b(?:sub(?:bed|s|titles?)?|legendad[oa]s?)\b", text):
             tags.append("Sub")
-        if re.search(r"\bdub(?:bed|s)?\b", text):
+        if re.search(r"\b(?:dub(?:bed|s)?|dublad[oa]s?)\b", text):
             tags.append("Dub")
-        choices[item["url"]] = (quality, " + ".join(tags), _captions(item))
+        language = " + ".join(tags)
+        if re.search(r"\b(?:legendad|dublad)[oa]s?\b", text):
+            language += " · PT"
+        choices[item["url"]] = (quality, language, _captions(item))
         if len(choices) == MAX_RESULTS:
             break
     return choices
@@ -270,6 +277,73 @@ class Indexes:
                 if len(self.cache) > 64:
                     del self.cache[next(iter(self.cache))]
 
+    def _schedule(self, row, target, refresh, now):
+        """Called with the owner lock. Each attempted endpoint counts against the same limits."""
+        source = row["id"]
+        cached = self.cache.get(target)
+        if cached and (not refresh or now - cached[0] < 5):
+            return
+        if target in self.pending:
+            return self.pending[target]
+        if (len(self.pending) < MAX_INDEXES and sum(k[0] == source for k in self.pending) < 2
+                and sum(k[0] == source and now - v[0] < 5 for k, v in self.cache.items()) < 6):
+            self.pending[target] = self.pool.submit(self._fetch, row, target)
+            return self.pending[target]
+
+    def _targets(self, kind, video, body):
+        # Give every index its own ordered queue under a single deadline. A slow
+        # native index must not block another provider that only accepts Kitsu.
+        deadline = time.monotonic() + WAIT_SECONDS
+        with self.owner.lock:
+            sources = {k: r for k, r in self.owner.store.all("streams").items() if r["kind"] == "index"}
+        queues = {source: [(kind, video)] for source in sources}
+        attempted = {source: [] for source in sources}
+        pending = {}
+        can_map = kind == "anilist"
+        while queues and time.monotonic() < deadline:
+            need_mapping = False
+            with self.owner.lock:
+                now = time.monotonic()
+                self._prune(now)
+                active = self.owner.store.all("streams")
+                for source, queue in list(queues.items()):
+                    row, tried = sources[source], attempted[source]
+                    if source in pending and not pending[source].done():
+                        continue
+                    pending.pop(source, None)
+                    if (active.get(source, {}).get("revision") != row["revision"]
+                            or (tried and self.cache.get(tried[-1], (0, None))[1])):
+                        del queues[source]
+                        continue
+                    while queue:
+                        prefix, candidate = queue.pop(0)
+                        resource = _resource(row["routes"], prefix)
+                        if not resource:
+                            continue
+                        target = (source, resource, candidate)
+                        tried.append(target)
+                        task = self._schedule(row, target, body.get("refresh"), now)
+                        if task:
+                            pending[source] = task
+                            break
+                        if self.cache.get(target, (0, None))[1]:
+                            del queues[source]
+                            break
+                    else:
+                        if can_map and (_resource(row["routes"], "kitsu") or _resource(row["routes"], "mapped-imdb")):
+                            need_mapping = True
+                        else:
+                            del queues[source]
+            if need_mapping:
+                alternatives = _alternatives(video, body["season"], deadline)
+                for queue in queues.values():
+                    queue.extend(alternatives)
+                can_map = False
+            elif pending:
+                wait(pending.values(), timeout=max(0, deadline - time.monotonic()), return_when=FIRST_COMPLETED)
+        ordered = sorted(sources, key=lambda s: sources[s]["name"].casefold())
+        return [(attempted[s], sources[s]["name"]) for s in ordered if attempted[s]]
+
     def lookup(self, body):
         selection = _selection(body)
         if not selection:
@@ -279,43 +353,17 @@ class Indexes:
         require(isinstance(title, str) and 0 < len(title.strip()) <= 160, "Check the title.")
         year = body.get("year")
         year = integer(year, 1900, 2099, "year") if year not in (None, "") else ""
-        selectors = [(kind, video)]
-        if kind == "anilist":
-            selectors.extend(_alternatives(self.owner, video, body["season"]))
-        targets, tasks = [], []
-        with self.owner.lock:
-            now = time.monotonic()
-            self._prune(now)
-            sources = self.owner.store.all("streams").values()
-            for row in sorted(sources, key=lambda source: source["name"].casefold()):
-                if row["kind"] != "index":
-                    continue
-                for prefix, candidate in selectors:
-                    resource = _resource(row["routes"], prefix)
-                    if resource:
-                        break
-                else:
-                    continue
-                source = row["id"]
-                target = (source, resource, candidate)
-                targets.append((target, row["name"]))
-                cached = self.cache.get(target)
-                if cached and (not body.get("refresh") or now - cached[0] < 5):
-                    continue
-                if target in self.pending:
-                    tasks.append(self.pending[target])
-                elif (len(self.pending) < MAX_INDEXES and sum(k[0] == source for k in self.pending) < 2
-                      and sum(k[0] == source and now - v[0] < 5 for k, v in self.cache.items()) < 6):
-                    self.pending[target] = self.pool.submit(self._fetch, row, target)
-                    tasks.append(self.pending[target])
-        if tasks:
-            wait(tasks, timeout=WAIT_SECONDS)
+        targets = self._targets(kind, video, body)
         groups = []
         with self.owner.lock:
             now = time.monotonic()
-            for target, name in targets:
-                _, choices = self.cache.get(target, (0, None))
-                if choices is None:
+            for attempts, name in targets:
+                # A valid empty response is still useful if the next endpoint failed.
+                for target in reversed(attempts):
+                    _, choices = self.cache.get(target, (0, None))
+                    if choices is not None:
+                        break
+                else:
                     continue
                 results = []
                 groups.append(results)

@@ -16,12 +16,12 @@ module.exports=async function browse(browser,url){
       screen:[{id:'tt033',title:'North Tyne',format:'SERIES',year:2005},{id:'tt014',title:'Winter Night',year:2002,format:'MOVIE',poster:'/screen-cover/'+'b'.repeat(32)}],
       stream_anime:[anime,{...anime,id:203,title:'Winter Night',year:2022,status:'FINISHED'}],
       picks:[{title:'Winter Night S02E12 1080p',quality:'1080p',reason:'S02E12 · 1080p',source:'North',checkable:true,id:'first'}],
+      title_info:{castCredit:'AniList',cast:[{name:'Nao West',role:'Kiri',photo:''}],studios:['Moonlight'],directors:['Mia East'],runtime:'25 min',country:'JP'},
       download:{id:'test',state:'transferring',message:'Sent to client'},episode_guide:{8:{season:2,episode:8,title:'A New Chapter'}},progress:{ok:true}}
     await page.route('**/*',async route=>{
       const request=route.request(),address=new URL(request.url())
       if(address.origin!==url){errors.push('Unexpected outbound request');return route.abort()}
       if(address.pathname==='/watch/north')return route.fulfill({status:503,body:''})
-      if(address.pathname==='/watch/south')return route.continue({url:url+'/play/'+movie.id})
       if(address.pathname.startsWith('/api/probe/'))return route.continue()
       if(address.pathname.startsWith('/api/')){
         const key=address.pathname.slice(5)
@@ -29,7 +29,7 @@ module.exports=async function browse(browser,url){
         calls.push([key,body])
         if(key==='trending')return route.fulfill({json:[body.kind==='anime'?anime:replies.screen[body.kind==='movie'?1:0]]})
         if(key==='stream_choices'){
-          const rows=body.episode===12?['North','South'].map((source,i)=>({source,kind:'Stream',title:body.title,episode:'S02E12',id:source.toLowerCase(),ms:20+i*50,ok:true,language:'Sub',quality:'1080p'})):[]
+          const rows=body.episode===12?['North','South'].map((source,i)=>({source,kind:'Stream',title:body.title,episode:'S02E12',id:i?'b'.repeat(32):'north',ms:20+i*50,ok:true,language:'Sub',quality:'1080p'})):[]
           return route.fulfill({json:{rows}})
         }
         if(!Object.hasOwn(replies,key))errors.push('Unexpected '+key)
@@ -54,13 +54,30 @@ module.exports=async function browse(browser,url){
     assert.equal(await page.locator('a[href^="http"]').count(),0)
     await fit()
     await page.click('#overview')
-    await page.waitForSelector('.title-view')
+    await page.waitForSelector('main .title-view')
+    await page.locator('#title-cast').getByText('Nao West').waitFor()
+    assert.match(page.url(),/#title\?/)
+    assert.match(await page.locator('#title-crew').innerText(),/Moonlight/)
+    assert.equal(await page.locator('dialog[open]').count(),0)
+    assert.equal(await page.locator('[data-title-episode]').count(),12)
+    await page.locator('[data-title-episode="8"]').getByText('A New Chapter').waitFor()
+    await fit()
+    if(process.env.CUEHOUSE_SHOTS)await page.screenshot({path:path.join(process.env.CUEHOUSE_SHOTS,'title-'+width+'.png')})
     await page.keyboard.press('Escape')
     await page.click('#play-best')
     await page.waitForFunction(()=>document.querySelector('#watch-stage video')?.currentTime>.3)
     await page.getByText('Streaming via VPN · South · Sub').waitFor()
     assert.equal(await page.locator('[data-source-key]:disabled').count(),1)
-    await page.waitForFunction(()=>document.querySelector('#watch-stage video')?.src.endsWith('/watch/south'))
+    await page.waitForFunction(()=>document.querySelector('#watch-stage video')?.src.endsWith('/watch/'+'b'.repeat(32)))
+    assert.equal(await page.locator('#save-video').getAttribute('href'),'/watch/'+'b'.repeat(32))
+    const save=page.waitForEvent('download')
+    await page.click('#save-video')
+    const copy=await save
+    assert.match(copy.suggestedFilename(),/Winter Night S02E12 Sub 1080p\.mp4/)
+    assert.equal(await copy.failure(),null)
+    const bytes=require('node:fs').readFileSync(await copy.path())
+    assert.deepEqual(bytes,await (await page.request.get(url+'/play/'+movie.id)).body())
+    assert(!calls.some(([key])=>key==='download'))
     await fit()
     if(process.env.CUEHOUSE_SHOTS)await page.screenshot({path:path.join(process.env.CUEHOUSE_SHOTS,'episodes-'+width+'.png')})
     await page.click('[data-ep="8"]')
@@ -78,7 +95,7 @@ module.exports=async function browse(browser,url){
     await page.waitForSelector('[aria-pressed=true][data-ep="12"]')
     await page.click('#best')
     await page.getByText('Sent to client').waitFor()
-    assert.deepEqual(calls.filter(([key])=>key==='download'),[['download',{title:'Winter Night',season:2,episode:12}]])
+    assert.deepEqual(calls.filter(([key])=>key==='download'),[['download',{title:'Winter Night',season:2,episode:12,animeId:204,seriesYear:2026}]])
     await page.goBack()
     await page.locator('[data-show=tt033]').click()
     await page.waitForSelector('#season-menu')
@@ -86,11 +103,24 @@ module.exports=async function browse(browser,url){
     await page.selectOption('#season-menu','1')
     assert.equal(await page.locator('[data-ep]').count(),2)
     assert.equal(await page.locator('[data-ep="2"]').count(),0)
+    await page.click('#overview')
+    await page.locator('#title-season').waitFor()
+    assert.equal(await page.locator('[data-title-episode]').count(),2)
+    await page.selectOption('#title-season','2')
+    assert.equal(await page.locator('[data-title-episode]').count(),3)
+    await page.click('[data-title-episode="2"]')
+    await page.waitForSelector('#episodes [data-ep="2"][aria-pressed=true]')
+    assert.equal(await page.locator('#season-menu').inputValue(),'2')
     await page.click('.watch-title a')
     await page.locator('[data-show=tt014]').click()
     await page.waitForSelector('#watch-stage')
     assert.equal(await page.locator('[data-ep]').count(),0)
     await fit()
+    await page.click('#overview')
+    await page.waitForSelector('main .title-view')
+    assert.equal(await page.locator('#title-episodes').count(),0)
+    await page.reload()
+    await page.waitForSelector('main .title-view')
     await page.click('header nav [href="#home"]')
     await page.waitForFunction(()=>document.querySelectorAll('.chart .match-card').length===3)
     await fit()

@@ -115,7 +115,7 @@ async function exercise(browser, url, width) {
   await cmd('back')
   await tab('Library')
   await page.locator('.card').filter({hasText:'Overlook'}).first().click()
-  await page.locator('dialog .line [data-action=play]').first().click()
+  await page.locator('#title-list [data-action=play]').first().click()
   await playing()
   await page.getByText('Season 1 · Episode 2').waitFor()
   await cmd('settings')
@@ -148,6 +148,7 @@ async function exercise(browser, url, width) {
   await playing()
   await key('Escape')
   await page.waitForSelector('#theater',{state:'hidden'})
+  await page.locator('#title-return').click()
   await page.getByRole('button',{name:'My list',exact:true}).click()
   await page.locator('.card').filter({hasText:'Solstice'}).waitFor()
   assert.equal(await page.locator('.card').count(),1)
@@ -310,9 +311,26 @@ async function run() {
     execFileSync('ffmpeg',['-v','error','-i',clip,'-c','copy',path.join(temp,'tv','Overlook.S01E02.mkv')])
     fs.copyFileSync(path.join(temp,'tv','Overlook.S01E02.mkv'),path.join(temp,'tv','Overlook.S01E03.mkv'))
     server = spawn('python3',['-B','-c',`
-from server import Server, Cuehouse
+from server import Server, Cuehouse, byte_range, stream_client
+from contextlib import contextmanager
+from io import BytesIO
 app=Cuehouse()
 app.run()
+# Browser downloads bypass route interception. Serve the disposable video through
+# the actual /watch handler and replace just the VPN socket with a byte fixture.
+fixture = next(r["path"].read_bytes() for r in app.library.values() if r["kind"] == "Movie")
+resolve, channel = app.streams.resolve, stream_client.channel
+app.streams.resolve = lambda ident: "https://fixture.invalid/clip.mp4" if ident == "b"*32 else resolve(ident)
+@contextmanager
+def fixture_channel(op, **params):
+    if op == "video" and params.get("url") == "https://fixture.invalid/clip.mp4":
+        size = len(fixture)
+        a,b = byte_range(params.get("span") or "bytes=0-",size)
+        yield dict(size=b-a+1, span=f"bytes {a}-{b}/{size}"), BytesIO(fixture[a:b+1])
+    else:
+        with channel(op, **params) as response:
+            yield response
+stream_client.channel = fixture_channel
 s=Server(('127.0.0.1',0),app)
 print(s.server_port,flush=True)
 s.serve_forever()

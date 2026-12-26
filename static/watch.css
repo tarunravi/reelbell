@@ -134,6 +134,8 @@
   padding:10px 14px;min-height:38px;
 }
 #download-choice :is(.button,button):hover{background:#d9dce3}
+#download-choice #save-video{background:#ffffff10;color:var(--paper);border:1px solid #ffffff25}
+#download-choice #save-video:hover{background:#ffffff22}
 #ranking:not(:empty){margin-top:6px}
 #ranking summary{padding:6px 0}
 .schedule{margin:16px 0}
@@ -145,8 +147,6 @@
 #related img{width:100%;height:100%;object-fit:cover}
 #related strong,#related em{display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden;-webkit-line-clamp:3;line-height:1.35;font-size:15px;letter-spacing:-.015em}
 #related em{font:13px/1.45 DM;color:var(--soft);margin-top:6px;-webkit-line-clamp:2;letter-spacing:0}
-.title-view .title-main p{display:block;max-height:32vh;overflow:auto}
-.title-main button{margin-top:14px}
 @media(max-width:1370px){#download-choice span{display:none}}
 @media(max-width:1150px){
   .viewing{grid-template-columns:218px minmax(0,1fr)}

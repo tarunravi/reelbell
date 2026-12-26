@@ -3,8 +3,8 @@ import re
 
 from manifest import words
 import core
-from requests_db import integer
-from services import require
+from requests_db import QUALITY, integer
+from services import label, require
 
 
 YEAR = re.compile(r"^(19\d\d|20\d\d)\b")
@@ -20,6 +20,7 @@ MOVIE_TAG = re.compile(r"^(?:\d{3,4}p|4k|web(?:rip|dl)?|blu ?ray|b[dr]rip|hdtv|[
 OTHER = re.compile(
     r"\b(?:s\d+|s\d+e\d+|e\d+|ep\d*|episodes?|seasons?|complete|batch|pack|collection|specials?|"
     r"ova|oad|extras?|trailers?|preview|sample|soundtrack|ost|recap|movies?|films?|vol(?:ume)?|"
+    r"live ?action|remake|recut|"
     r"exe|scr|bat|cmd|lnk|zip|rar|iso|js|sh|dll|msi|ps1|7z|avi|wmv|torrent|m2ts)\b"
 )
 AVC = re.compile(r"\b(?:[xh] ?264|avc)\b")
@@ -79,8 +80,7 @@ def _match(text, season, episode, absolute, year):
         return label, date[1] if date else None, next(iter(resolutions), "Unknown")
 
 
-def rank_releases(rows, title, *, aliases=(), season=None, episode=None, absolute=None, year=None):
-    """Return exact matches in preference order. Never infer an absolute number from a season."""
+def _selector(title, aliases, season, episode, absolute, year):
     require(isinstance(title, str) and words(title) and len(title) <= 160, "Check the title.")
     require(isinstance(aliases, (list, tuple)) and len(aliases) <= 20
             and all(isinstance(a, str) and len(a) <= 160 for a in aliases), "Check the alternate titles.")
@@ -93,6 +93,54 @@ def rank_releases(rows, title, *, aliases=(), season=None, episode=None, absolut
         year = integer(year, 1900, 2099, "year")
 
     names = {_series(words(name), season) for name in (title, *aliases)} - {""}
+    return names, season, episode, absolute, year
+
+
+def rank_releases(rows, title, *, aliases=(), season=None, episode=None, absolute=None, year=None):
+    """Return exact matches in preference order. Never infer an absolute number from a season."""
+    return _rank(rows, *_selector(title, aliases, season, episode, absolute, year))
+
+
+def find_releases(find, title, *, aliases=(), season=None, episode=None, absolute=None, year=None, quality="any"):
+    """Search the configured sources again only if their first result page misses the target.
+
+    A popular show's unqualified search often fills the result limit with newer episodes.
+    More specific queries are retrieval hints. They never replace exact release validation.
+    """
+    selector = _selector(title, aliases, season, episode, absolute, year)
+    names, season, episode, absolute, year = selector
+    require(quality in QUALITY, "Choose a supported quality.")
+    require(len(title.strip()) >= 2 and label(title) == title, "Enter a title with 2 to 160 characters.")
+    if not names:
+        return []
+    queries = [title]
+    if absolute is not None:
+        queries.append(f"{title} {absolute}")
+    if episode is not None:
+        queries.append(f"{title} S{season:02d}E{episode:02d}")
+    if absolute is not None and absolute < 100:
+        queries.append(f"{title} {absolute:03d}")
+    if episode is None and absolute is None and year:
+        queries.append(f"{title} {year}")
+
+    # Use at most one alternate spelling from the title's trusted catalog metadata.
+    alternate = next((a for a in aliases if words(a) and words(a) != words(title)
+                      and 2 <= len(a.strip()) <= 160 and a == label(a)
+                      and _series(words(a), season) in names), None)
+    if alternate:
+        queries.append(alternate)
+    for query in dict.fromkeys(queries):
+        if len(query) > 160:
+            continue
+        ranked = _rank(find(query), *selector)
+        if quality != "any":
+            ranked = [row for row in ranked if row["quality"] == quality]
+        if ranked:
+            return ranked
+    return []
+
+
+def _rank(rows, names, season, episode, absolute, year):
     choices, years = {}, set()
     for row in rows:
         if not row.get("route", row.get("checkable")) or row["id"] in choices:
@@ -100,8 +148,10 @@ def rank_releases(rows, title, *, aliases=(), season=None, episode=None, absolut
         raw = re.sub(r"(?i)\.(?:mp4|mkv)$", "", row["title"])
         # A leading uploader tag is common. Never discard a season, batch or format marker.
         group = re.match(r"^\[([^\]]{1,48})\]\s*", raw)
-        if group and not OTHER.search(words(group[1])) and not SEASON.search(words(group[1])):
-            raw = raw[group.end():]
+        if group:
+            prefix = words(group[1])
+            if not (OTHER.search(prefix) or SEASON.search(prefix) or YEAR.match(prefix)):
+                raw = raw[group.end():]
         raw, separator, alternate = raw.partition("|")
         if separator and _series(words(alternate), season) not in names:
             continue

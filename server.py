@@ -58,7 +58,7 @@ class Handler(BaseHTTPRequestHandler):
         self.sent = True
         self.send_response(status)
         self.send_header("Content-Type", mime)
-        artwork = self.path.startswith(("/image/", "/anime-cover/", "/screen-cover/")) and mime.startswith("image/")
+        artwork = self.path.startswith(("/image/", "/anime-cover/", "/screen-cover/", "/title-art/")) and mime.startswith("image/")
         self.send_header("Cache-Control", "private, max-age=86400" if artwork else "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -123,6 +123,9 @@ class Handler(BaseHTTPRequestHandler):
             cover = re.fullmatch(r"/anime-cover/([A-Za-z0-9_-]+\.(?:jpg|jpeg|png|webp))", path)
             if cover:
                 return self.send(*app.directory.poster(cover[1]))
+            cover = re.fullmatch(r"/title-art/([0-9a-f]{32})", path)
+            if cover:
+                return self.send(*app.directory.title_art(cover[1]))
             cover = re.fullmatch(r"/screen-cover/([0-9a-f]{32})", path)
             if cover:
                 return self.send(*app.directory.screen_poster(cover[1]))

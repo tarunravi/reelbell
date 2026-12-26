@@ -43,6 +43,8 @@ def matches(request, meta):
         return False
     if request.get("year") and request["year"] != meta["year"]:
         return False
+    if request.get("seriesYear") and meta["year"] and request["seriesYear"] != meta["year"]:
+        return False
     if request["quality"] != "any" and request["quality"] != meta["quality"]:
         return False
     kind = request["kind"]
@@ -54,7 +56,7 @@ def matches(request, meta):
 
 
 def public_request(record):
-    return {k: record[k] for k in ("id", "title", "year", "season", "episode", "quality", "kind",
+    return {k: record[k] for k in ("id", "title", "year", "season", "episode", "animeId", "seriesYear", "quality", "kind",
                                    "state", "message", "updated", "release", "parent", "nextCheck")
             if k in record}
 
@@ -124,8 +126,21 @@ class Requests:
                     params.update(kind="episode", title=words(title)[:ep.start()].strip(),
                                   season=int(ep[1]), episode=integer(ep[2], 1, 9999, "episode"))
                     require(params["title"], "Enter the series name.")
-            ident = key(("title", words(params["title"]), params["kind"], params.get("year"),
-                         params.get("season"), params.get("episode"), quality))
+            identity = ("title", words(params["title"]), params["kind"], params.get("year"),
+                        params.get("season"), params.get("episode"), quality)
+            if params["kind"] == "episode":
+                anime_id = body.get("animeId")
+                if anime_id is not None:
+                    require(type(anime_id) is int and 1 <= anime_id <= 2**31 - 1, "Check the anime ID.")
+                    params["animeId"] = anime_id
+                if body.get("seriesYear") not in (None, ""):
+                    params["seriesYear"] = integer(body["seriesYear"], 1900, 2099, "series year")
+                    require(params.get("year", params["seriesYear"]) == params["seriesYear"],
+                            "Check the series year.")
+                # Keep old request IDs stable while distinguishing same-name adaptations.
+                if "animeId" in params or "seriesYear" in params:
+                    identity += (params.get("animeId"), params.get("seriesYear"))
+            ident = key(identity)
         if ranked:
             params["ranked"] = ranked
         with self.guard:
@@ -209,39 +224,42 @@ class Requests:
                 return
         try:
             selected = r.get("selected")
+            if not selected and r["kind"] != "series" and self.in_library(r):
+                with self.guard:
+                    if self.rows()[ident]["state"] == "checking":
+                        self.save(r, "ready", "Already in your library.")
+                return
             if r.get("ranked"):
-                if self.in_library(r):
-                    with self.guard:
-                        if self.rows()[ident]["state"] == "checking":
-                            self.save(r, "ready", "Already in your library.")
-                    return
                 candidates = r["ranked"]
             elif selected:
                 candidates = [selected]
             else:
-                if r["kind"] != "series" and self.in_library(r):
-                    with self.guard:
-                        if self.rows()[ident]["state"] == "checking":
-                            self.save(r, "ready", "Already in your library.")
-                    return
-                if r.get("parent"):
-                    offers = self.app.recent()
+                single = r["kind"] == "episode" and not r.get("parent")
+                if single:
+                    # The mapped matcher already verified title, episode and resolution.
+                    # Comparing its release numbers to the display numbers would discard
+                    # absolute episodes and episodes belonging to another season scheme.
+                    choices = [(o, identify(o["title"])) for o in self.app.find_episode(r)]
+                    if r.get("year"):
+                        choices = [(o, m) for o, m in choices if m["year"] == r["year"]]
+                else:
+                    offers = self.app.recent() if r.get("parent") else []
                     if not any(matches(r, identify(o["title"])) for o in offers):
                         offers = self.app.search(r["title"])
-                else:
-                    offers = self.app.search(r["title"])
-                choices = [(o, identify(o["title"])) for o in offers]
-                choices = [(o, m) for o, m in choices if matches(r, m)]
+                    choices = [(o, identify(o["title"])) for o in offers]
+                    choices = [(o, m) for o, m in choices if matches(r, m)]
                 with self.guard:
                     if self.rows()[ident]["state"] != "checking":
                         return
-                    if len({m["year"] for _, m in choices}) > 1:
+                    if not r.get("seriesYear") and len({m["year"] for _, m in choices}) > 1:
                         return self.save(r, "review", "Several years match. Choose a specific release or specify a year.")
                     if r["kind"] == "series":
                         return self.episodes(r, choices)
                     if not choices:
                         return self.save(r, "waiting", "No exact match yet. Checking again in 15 minutes.", 900)
-                    candidates = sorted((o for o, _ in choices), key=rank)
+                    candidates = [o for o, _ in choices]
+                    if not single:
+                        candidates.sort(key=rank)
             candidate = candidates[0]
             require(candidate["route"], candidate.get("reason") or "No usable metadata. Choose a different release.")
             r["release"] = candidate["title"]

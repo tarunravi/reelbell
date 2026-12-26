@@ -19,6 +19,8 @@ let watch
 const sliceSize=40
 function leaveWatch(){
   if(!watch)return
+  document.title='Cuehouse'
+  watch.railObserver?.disconnect()
   watch=null
   teardownPlayer()
 }
@@ -46,7 +48,7 @@ function libraryShow(e){
 async function startWatch(ticket){
   const p=new URLSearchParams(location.hash.split('?')[1])
   const id=p.get('show'),entry=item(p.get('library'))
-  const active=()=>ticket===view&&page()==='watch'
+  const active=()=>ticket===view&&['watch','title'].includes(page())
   let r=entry?libraryShow(entry):studio.get(id)
   try{
     if(!r&&id){
@@ -67,15 +69,17 @@ async function startWatch(ticket){
       if(!active())return
       if(rows.length)r.seasons=rows
     }
+    document.title=r.title+' · Cuehouse'
     const localEpisode=/^S(\d+)E(\d+)$/i.exec(entry?.episode)
     watch={r,params:p,language:'',autoNext:false}
     displaySeason(Number(p.get('s')||localEpisode?.[1]||-1),Number(p.get('ep')||localEpisode?.[2]))
-    related(watch)
+    if(page()==='watch')related(watch)
     if(typeof r.id==='number'&&serial(r)){
       const w=watch
       api('episode_guide',{id:r.id}).then(guide=>{
         if(w!==watch)return
         w.guide=guide
+        if(page()==='title')return titleEpisodes(w)
         episodeList(w,Number($('#ranges')?.value||0))
         episodeHeading(w)
       }).catch(()=>{})
@@ -116,17 +120,6 @@ async function related(w){
   for(const row of rows)if(!studio.has(String(row.id)))studio.set(String(row.id),row)
   draw()
 }
-function overview(r){
-  show(`<article class="title-view"><div class="title-back">${watchArt(r)}</div>
-    <div class="title-main"><div class="cover">${watchArt(r)}</div><div>
-    <small>${esc(showInfo(r))}</small><h1>${esc(r.title)}</h1>
-    <div class="traits">${r.score?`<strong>★ ${(r.score/10).toFixed(1)}</strong>`:''}
-    ${(r.genres||[]).slice(0,5).map(g=>`<span>${esc(g)}</span>`).join('')}</div>
-    <p>${esc(r.synopsis)}</p>
-    ${r.nextAt&&r.nextEpisode?`<div class="premiere">Episode ${r.nextEpisode} · ${esc(date(r.nextAt))}</div>`:''}
-    <button class="primary" data-action="close">Back to player</button>
-    </div></div></article>`)
-}
 function displaySeason(number,preferred){
   const w=watch,{r,params}=w, options=optionsFor(r),series=serial(r)
   const active=r.seasons?.find(s=>s.season===number)||r.seasons?.at(-1)
@@ -138,6 +131,10 @@ function displaySeason(number,preferred){
   const episodes=series?(active?.episodes||Array.from({length:Math.min(count,9999)},(_,i)=>i+1)):[]
   const ep=episodes.includes(preferred)?preferred:episodes.at(-1)||0
   Object.assign(w,{season,local,episodes,title:options.title})
+  if(page()==='title'){
+    w.ep=ep
+    return renderTitle(w)
+  }
   const back=params.get('from')?'#search?'+new URLSearchParams({q:params.get('from')}):r.localId?'#library':'#home'
   const sidebar=series?`<aside id="chapters">
     <div class="watch-heading"><h2>Episodes</h2><span>${episodes.length}</span></div>
@@ -154,7 +151,7 @@ function displaySeason(number,preferred){
     <div class="watch-title"><a href="${esc(back)}" aria-label="Go back">←</a><h1>${esc(r.title)}</h1>
     <button id="overview">${series?'Series':'Movie'} info</button></div>
     <div class="viewing">${sidebar}<article id="watch-center"></article><aside id="related" hidden></aside></div></div>`
-  $('#overview').onclick=()=>overview(r)
+  $('#overview').onclick=()=>openOverview(w)
   if(active)$('#season-menu').onchange=e=>{displaySeason(Number(e.target.value));related(w)}
   if(series){
     $('#watch-preference').value=w.language
@@ -181,11 +178,11 @@ function displaySeason(number,preferred){
     $('#ep-number').onchange=jump
     $('#ep-number').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();jump()}}
   }
-  chooseEpisode(ep,false)
+  chooseEpisode(ep,!!history.state?.playTitle)
 }
 function episodeName(w,n){
   const row=w.guide?.[n]
-  return row?.season===w.season&&row.episode===n?row.title:''
+  return row&&(row.season===w.season&&row.episode===n||w.season===1&&row.absolute===n)?row.title:''
 }
 function episodeHeading(w){
   const title=$('.watch-bar>strong'),name=episodeName(w,w.ep)
@@ -217,6 +214,8 @@ function chooseEpisode(ep,autoplay){
   if(!ep&&series){center.innerHTML=empty('No episodes have aired yet.');return}
   const library=w.local.filter(e=>!series||Number(/E(\d+)$/i.exec(e.episode)?.[1])===ep)
   const spec=series?{title,season,episode:ep}:{title:r.title,year:r.year}
+  if(series&&typeof r.id==='number')spec.animeId=r.id
+  if(series&&r.year)spec.seriesYear=r.year
   const prev=episodes[pos-1],next=episodes[pos+1]
   const session=w.session={spec,library,local:[],online:[],failed:new Set(),next,pending:true,checking:true,autoplay}
   center.innerHTML=`<div id="watch-stage">
@@ -266,14 +265,15 @@ async function findDownloads(s){
     const rows=await api('picks',s.spec)
     if(!isActive(s))return
     if(rows.length){
-      best.textContent='↓ Download'
+      best.textContent='↓ Download to server'
+      best.title='Send the highest-ranked match to qBittorrent'
       best.disabled=false
       best.onclick=()=>sendBest(best,'download',s.spec)
       box.insertAdjacentHTML('beforeend',`<span>${esc(rows[0].reason)} · ${esc(rows[0].source)}</span>`)
       rank.innerHTML=`<details class="pick-list"><summary>Compare ${rows.length} download${rows.length===1?'':'s'}</summary>${rows.map(releaseRow).join('')}</details>`
       return
     }
-    rank.innerHTML='<p>No exact match in your download feeds yet.</p>'
+    rank.innerHTML='<p>No exact release for the server yet. Request it to keep checking your feeds.</p>'
   }catch(e){if(!isActive(s))return;rank.innerHTML=`<p>${esc(e.message)}</p>`}
   best.textContent='Request when available'
   best.disabled=false
@@ -303,7 +303,8 @@ async function findOnline(s,refresh){
   if(refresh){s.failed.clear();s.message='';renderSources(s)}
   const {r}=watch
   try{
-    const payload={...s.spec,aliases:r.aliases||[],refresh}
+    const {animeId,seriesYear,...selection}=s.spec
+    const payload={...selection,aliases:r.aliases||[],refresh}
     if(r.id)payload.id=r.id
     const data=await api('stream_choices',payload)
     s.online=data.rows.map(entry=>({...entry,entry}))
@@ -316,13 +317,35 @@ async function findOnline(s,refresh){
 const choiceKey=c=>c.entry.id+'-'+(c.language||'')
 const sourcesFor=s=>[...s.local,...s.online]
 const usable=(s,c)=>c.ok&&!s.failed.has(c.entry.id)
+const hasVersion=(c,lang)=>(c.language||'').split(' · ')[0].split(' + ').includes(lang)
 function bestSource(s,lang=''){
   const available=sourcesFor(s).filter(c=>usable(s,c))
-  return available.find(c=>lang&&c.language===lang)||available[0]
+  return available.find(c=>lang&&hasVersion(c,lang))||available[0]
+}
+function updateSaveLink(s){
+  const box=$('#download-choice')
+  box.querySelector('#save-video')?.remove()
+  if(s.library.length||s.checking)return
+  const files=s.online.filter(c=>usable(s,c)&&!c.hls&&/^[a-z0-9_-]+$/i.test(c.entry.id))
+  const file=files.find(c=>choiceKey(c)===s.current)||files.find(c=>watch.language&&hasVersion(c,watch.language))||files[0]
+  if(!file)return
+  // Same-origin downloads use the existing, range-capable VPN relay. The browser
+  // gets an opaque ID and a local filename, never the upstream URL.
+  const link=document.createElement('a')
+  link.id='save-video'
+  link.className='button'
+  link.href='/watch/'+file.entry.id
+  const {title,episode,season,year}=s.spec
+  const name=[title,episode?episodeCode(season,episode):year,file.language,file.quality!=='Unknown'?file.quality:''].filter(Boolean).join(' ')
+  link.download=(name.replace(/[^\p{L}\p{N} ._-]+/gu,' ').replace(/\s+/g,' ').slice(0,145).replace(/^[. ]+|[. ]+$/g,'')||'Cuehouse')+'.mp4'
+  link.textContent='↓ Save MP4'
+  link.title=['Save to this device via VPN',file.source,file.language,file.quality].filter(Boolean).join(' · ')
+  box.prepend(link)
 }
 function renderSources(s){
   if(!isActive(s))return
   const busy=s.pending||s.checking
+  updateSaveLink(s)
   const recheck=$('#recheck')
   recheck.disabled=busy
   recheck.textContent=busy?'Checking…':'↻ Recheck'
@@ -342,7 +365,7 @@ function renderSources(s){
     if(!b)return
     const c=rows.find(row=>choiceKey(row)===b.dataset.sourceKey)
     if(c&&usable(s,c)){
-      watch.language=['Sub','Dub'].includes(c.language)?c.language:''
+      watch.language=['Sub','Dub'].find(lang=>hasVersion(c,lang))||''
       if($('#watch-preference'))$('#watch-preference').value=watch.language
       playSource(s,c,s.current?playerPosition():resume(c.entry))
     }
@@ -350,7 +373,7 @@ function renderSources(s){
   const status=$('.server-status')
   status.textContent=s.status||(busy?'Checking video sources…':best?
     (best.entry.kind==='Stream'?'Online playback uses the home VPN.':'Ready from your library.'):(s.message||'No playable source found.'))
-  if(!busy&&best&&watch.language&&!rows.some(c=>c.language===watch.language&&usable(s,c))){
+  if(!busy&&best&&watch.language&&!rows.some(c=>hasVersion(c,watch.language)&&usable(s,c))){
     status.append(' '+watch.language+' unavailable for this episode.')
   }
   if(!busy&&!s.online.some(row=>usable(s,row))){

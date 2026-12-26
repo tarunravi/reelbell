@@ -21,7 +21,7 @@ from services import Hold, Qbit, key, label, require
 from sources import Sources
 from catalogs import ADAPTERS
 from requests_db import Requests, rank, integer
-from picks import rank_releases
+from picks import find_releases
 from stream_choices import StreamChoices
 import episode_guide
 
@@ -224,8 +224,13 @@ class Cuehouse:
         for ident in enabled:
             source = self.sources.get(ident)
             cached = cache.get(ident, {})
-            if source["kind"] in ("rss", "atom") and "{query}" not in source["url"] and cached.get("last"):
+            static = source["kind"] in ("rss", "atom") and "{query}" not in source["url"]
+            if static and cached.get("last"):
                 good += 1
+            elif static and cached.get("error") and cached.get("due", 0) > now():
+                # Static feeds are retried by poll(). Repeating the same failed
+                # request for every episode spelling would ignore its backoff.
+                continue
             else:
                 jobs.append(self.pool.submit(self.sources.search, ident, query.strip()))
         for job in jobs:
@@ -255,18 +260,56 @@ class Cuehouse:
                 self.search_cache[cache_key] = (now() + 90, rows)
         return rows
 
+    def find_episode(self, record):
+        title, season, episode = record["title"], record["season"], record["episode"]
+        year = record.get("seriesYear") or record.get("year")
+        absolute = episode if season == 1 else None
+        aliases = []
+        ident = record.get("animeId")
+        if ident is not None:
+            require(type(ident) is int and 1 <= ident <= 2**31 - 1, "Check the anime ID.")
+            catalog = self.directory.anime_catalog
+            with catalog.lock:
+                row = next((r for r in catalog.known_rows() if r.get("id") == ident), None)
+            # After a restart, queued requests may predate the catalog cache.
+            if not row:
+                try:
+                    row = next((r for r in catalog.search(title) if r.get("id") == ident), None)
+                except Hold:
+                    pass
+            require(row, "Series details unavailable. Open the title again or retry shortly.")
+            year = year or row.get("year")
+            base = re.sub(r"(?i)\s+(?:season\s+\d+|\d+(?:st|nd|rd|th) season|s\d+)$", "", row["title"])
+            require(words(title) == words(base) and (not year or not row.get("year") or row["year"] == year),
+                    "The series changed. Open the title again.")
+            aliases = [a for a in row.get("aliases", []) if 2 <= len(a) <= 160 and words(a)]
+            try:
+                match = episode_guide.guide(ident)["episodes"].get(str(episode))
+            except Hold:
+                match = None
+            if match and season == 1 and match.get("absolute") == episode:
+                season, episode = match["season"], match["episode"]
+            elif match and match["season"] == season and match["episode"] == episode:
+                absolute = match.get("absolute", absolute)
+        return find_releases(self.find, title, season=season, episode=episode, absolute=absolute,
+                             aliases=aliases, year=year, quality=record.get("quality", "any"))
+
     def picks(self, body, submit):
         title = body.get("title")
-        rows = self.find(title)
+        require(isinstance(title, str) and 2 <= len(title.strip()) <= 160, "Enter a title.")
         spec = dict(title=title, kind="movie", quality="any")
         if "episode" in body:
             spec.update(kind="episode", season=integer(body.get("season"), 0, 999, "season"),
                         episode=integer(body["episode"], 1, 9999, "episode"))
-        elif body.get("year"):
-            spec["year"] = integer(body["year"], 1900, 2099, "year")
-        choices = rank_releases(rows, title, season=spec.get("season"), episode=spec.get("episode"),
-                                absolute=spec.get("episode") if spec.get("season") == 1 else None,
-                                year=spec.get("year"))
+            if "animeId" in body:
+                spec["animeId"] = body["animeId"]
+            if body.get("seriesYear") not in (None, ""):
+                spec["seriesYear"] = integer(body["seriesYear"], 1900, 2099, "series year")
+            choices = self.find_episode(spec)
+        else:
+            if body.get("year"):
+                spec["year"] = integer(body["year"], 1900, 2099, "year")
+            choices = find_releases(self.find, title, year=spec.get("year"))
         if submit:
             require(choices, "No exact release. Check the season or choose a source.")
             return self.requests.create(spec, ranked=choices[:3])
@@ -360,8 +403,13 @@ class Cuehouse:
             self.q.check_version()
             jobs = self.store.all("jobs")
             episode = re.match(r"^(.+ s\d+e\d+)\b", words(r["title"]))
-            if episode:
-                identity = episode[1]
+            record = self.requests.rows().get(request_id, {}) if request_id else {}
+            identity = episode[1] if episode else ""
+            display = ""
+            if record.get("kind") == "episode":
+                display = f"S{record['season']:02d}E{record['episode']:02d}"
+                identity = words(record["title"] + " " + display)
+            if identity:
                 require(not any(j.get("episodeKey") == identity for j in jobs.values()),
                         "Episode already submitted · check the queue")
             require(digest not in jobs and all(
@@ -372,11 +420,9 @@ class Cuehouse:
             require(self.incoming.is_dir() and not os.path.lexists(self.incoming / tag),
                     "Staging mount unavailable")
             j = dict(title=r["title"], request=request_id, name=name, size=size, tag=tag, created=now(),
-                     state="Needs review · check client", episodeKey=identity if episode else "")
-            if request_id:
-                record = self.requests.rows().get(request_id, {})
-                if record.get("ranked") and record["kind"] == "episode":
-                    j.update(displayTitle=record["title"], displayEpisode=f"S{record['season']:02d}E{record['episode']:02d}")
+                     state="Needs review · check client", episodeKey=identity)
+            if display:
+                j.update(displayTitle=record["title"], displayEpisode=display)
             self.store.put("jobs", digest, j)
             try:
                 self.q.add(data, tag, folder)
@@ -406,6 +452,8 @@ class Cuehouse:
             return self.directory.anime(body.get("query"))
         if route == "seasons":
             return self.directory.seasons(body.get("id"))
+        if route == "title_info":
+            return self.directory.title_info(body)
         if route == "screen":
             return self.directory.screen(body.get("query"))
         if route == "trending":

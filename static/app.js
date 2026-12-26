@@ -61,10 +61,9 @@ function library(){
 }
 function detail(e){
   const series=e.kind==='Series'
-  const episodes=series?items.filter(r=>r.kind===e.kind&&r.title===e.title).sort((a,b)=>a.episode.localeCompare(b.episode,undefined,{numeric:true})):[]
+  if(series){location.hash='title?library='+encodeURIComponent(e.id);return}
   show(`<div class="banner">${image(e,true)}</div><div class="inside"><small>${esc(meta(e))}</small><h1>${esc(e.title)}</h1><p>${esc(e.overview)}</p>
-    <div class="actions">${playButton(e)}${resume(e)?button('Start over','restart',e.id):''}${button(state.saved[e.id]?'✓ In my list':'+ My list','save',e.id)}${button(historyFor(e).done?'Mark unwatched':'Mark watched','mark',e.id)}${series?button('Episode player','watch-local',e.id)+button('Follow season','prefill',e.id):''}</div>
-    ${episodes.map(r=>line(r.episode||r.title,historyFor(r).done?'Watched':bytes(r.size),playButton(r))).join('')}</div>`)
+    <div class="actions">${playButton(e)}${resume(e)?button('Start over','restart',e.id):''}${button(state.saved[e.id]?'✓ In my list':'+ My list','save',e.id)}${button(historyFor(e).done?'Mark unwatched':'Mark watched','mark',e.id)}</div></div>`)
 }
 const requestStatus={
   waiting:['Waiting for a match','pending'], checking:['Checking files','pending'],
@@ -250,13 +249,14 @@ async function refresh(){
     else a.removeAttribute('aria-current')
   })
   leaveWatch()
-  const screens={library,connections,streaming,discover,queue,sources,search,settings,watch:()=>'<section id="opening">Finding title…</section>'}
+  const opening=()=>'<section id="opening" role="status">Finding title…</section>'
+  const screens={library,connections,streaming,discover,queue,sources,search,settings,watch:opening,title:opening}
   main.innerHTML=(Object.hasOwn(settingsTabs,page())?settingsNav():'')+(Object.hasOwn(screens,page())?screens[page()]():home())
   document.body.dataset.page=page()
   const currentTab=$('.settings-nav [aria-current]')
   if(currentTab)currentTab.parentElement.scrollLeft=currentTab.offsetLeft-currentTab.parentElement.offsetLeft-12
   if(page()==='connections')Promise.resolve(initConnections()).catch(fail)
-  if(page()==='watch')startWatch(current).catch(fail)
+  if(['watch','title'].includes(page()))startWatch(current).catch(fail)
   if(['home','discover'].includes(page()))startRankings()
   if(page()==='streaming')initStreaming().catch(fail)
   if($('#client')) client()

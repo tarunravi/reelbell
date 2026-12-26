@@ -14,7 +14,7 @@ module.exports=async function fragments(browser,origin){
   await page.route('**/api/progress',r=>r.fulfill({json:{ok:true}}))
   await page.goto(origin+'/#library')
   await page.locator('.card').filter({hasText:'Overlook'}).first().click()
-  await page.locator('dialog .line [data-action=play]').first().click()
+  await page.locator('#title-list [data-action=play]').first().click()
   const playing=()=>page.waitForFunction(()=>{
     const v=document.querySelector('video')
     return v.currentSrc.startsWith('blob:') && !v.paused && v.currentTime>.35
