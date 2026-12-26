@@ -189,6 +189,40 @@ class Tests(unittest.TestCase):
         del nav["Sec-Fetch-User"]
         self.request("/", status=403, **nav)
 
+    def test_access_origin_requires_an_explicit_loopback_host(self):
+        host = "watch.example.org"
+        with patch.dict(os.environ, CUEHOUSE_ACCESS_HOST=host):
+            with self.assertRaises(ValueError):
+                Server(("0.0.0.0", 0), None)
+            with Server(("127.0.0.1", 0), None) as server:
+                self.assertEqual(server.access_host, host)
+        for invalid in ["*.example.org", "watch.localhost", "https://example.org", "site.org:443", "a.org/b"]:
+            with patch.dict(os.environ, CUEHOUSE_ACCESS_HOST=invalid), self.assertRaises(ValueError):
+                Server(("127.0.0.1", 0), None)
+
+    def test_access_navigation_api_and_video(self):
+        host = "watch.example.org"
+        headers = {"Host": host, "X-Forwarded-Proto": "https", "Cf-Access-Jwt-Assertion": "fixture"}
+        self.request("/api/home", status=403, **headers)
+        with patch.object(self.server, "access_host", host):
+            self.request("/", status=403, Host=host)
+            for key, bad in [("Host", "other.example.org"), ("X-Forwarded-Proto", "http"),
+                             ("Cf-Access-Jwt-Assertion", ""), ("Origin", "http://" + host)]:
+                self.request("/api/home", status=403, **{**headers, key: bad})
+            nav = {**headers, "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Dest": "document",
+                   "Sec-Fetch-Mode": "navigate"}
+            self.assertIn(b"<title>Cuehouse</title>", self.request("/", **nav))
+            self.request("/api/home", status=403, **nav)
+            self.request("/play/" + self.movie, status=403, **nav)
+            same = {**headers, "Origin": "https://" + host, "Sec-Fetch-Site": "same-origin"}
+            self.assertIn("library", self.request("/api/home", **same))
+            self.request("/api/scan", {}, **same)
+            self.request("/api/scan", {}, status=403, **{**same, "X-Cuehouse": ""})
+            self.request("/api/scan", {}, status=403, **headers)
+            self.assertEqual(self.request("/play/" + self.movie, status=206, Range="bytes=0-9", **same),
+                             self.clip.read_bytes()[:10])
+            self.assertIn("library", self.request("/api/home", Host="cuehouse.localhost:19248"))
+
     def test_origin_and_csrf(self):
         self.request("/api/home", status=403, Host="other.invalid")
         self.request("/api/home", status=403, **{"Sec-Fetch-Site": "cross-site"})

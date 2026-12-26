@@ -27,6 +27,12 @@ ssh -N -L 127.0.0.1:19248:127.0.0.1:19248 your-server
 
 **Keep this service private.** Anyone who can access the port can read the library, change sources or request downloads. Host, Origin and CSRF checks are browser safeguards. There is no user login. Never publish the port on a shared network or via public ingress. Run one replica. Stop it before backing up the entire private data directory. This includes SQLite state, feed URLs and secrets, cached metadata, viewing activity, requests and posters.
 
+### Private remote access
+
+For remote viewing, put the entire hostname behind Cloudflare Access with a single-user allow policy and your chosen identity provider. Require Access JWT validation for that application's audience in the local tunnel connector. Route only the exact hostname to the loopback web port with its original Host, HTTPS forwarding metadata and Access assertion. Deny unmatched routes. Leave the TV and torrent client ports private.
+
+Set `CUEHOUSE_ACCESS_HOST` to that hostname without a scheme, path or port. This setting only works on `127.0.0.1`. The app checks the host, scheme, browser origin and CSRF token. The tunnel is responsible for authenticating the user and verifying the Access signature. Anyone admitted by the policy has full control of this personal instance. Test the root, API and media paths while signed out before using a new configuration.
+
 ## Watch
 
 In the library, select **Play** or **Resume** to open the full-window player. Move the pointer or tap to reveal the controls. Hover or drag along the timeline to preview a local frame, then release to seek. The original frame fits the screen by default. **Playback settings** lets you crop to fill, adjust speed or switch to compatibility mode. The next numbered episode appears when it is in the same season and library. It only starts when selected.
@@ -75,6 +81,7 @@ Only request media you have permission to acquire. See [Agent tools](AGENTS-API.
 | Variable | Purpose |
 | --- | --- |
 | HOST, PORT | Defaults to 127.0.0.1 and 19248. Browser requests must use cuehouse.localhost, localhost, 127.0.0.1 or [::1]. |
+| CUEHOUSE_ACCESS_HOST | Optional exact HTTPS hostname behind an Access-validating loopback tunnel. Disabled by default. |
 | CUEHOUSE_TV_HOST | Optional private LAN IPv4 for the paired Roku gateway on 19250. Off by default. Use only on trusted networks. |
 | CUEHOUSE_CORE_LIB | Optional path to the architecture-specific Blood shared library. An empty value forces Python. |
 | MEDIA_ROOT | /media, read-only. A folder per film or show and S01E02 filenames work best. |

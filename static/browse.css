@@ -71,7 +71,7 @@
 }
 @media(max-width:440px){
   #search-types{display:grid;grid-template-columns:auto auto auto auto;gap:5px;margin-top:14px}
-  #search-types button{min-height:40px;padding:7px 3px;font-size:13px}
+  #search-types button{min-height:44px;padding:7px 3px;font-size:13px}
 
   #find svg{display:none}
   #find input{padding-left:8px}

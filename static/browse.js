@@ -45,7 +45,7 @@ function search(){
     <h1>Search</h1>
     <form id="find" role="search">
       <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="M15 15l7 7"/></svg>
-      <input type="search" aria-label="Title" placeholder="Movies, anime, TV shows" minlength="2" required maxlength="160" autocomplete="off">
+      <input type="search" enterkeyhint="search" autocapitalize="off" spellcheck="false" aria-label="Title" placeholder="Movies, anime, TV shows" minlength="2" required maxlength="160" autocomplete="off">
       <button class="primary">Search</button>
     </form>
     <div class="actions categories" id="search-types" role="group" aria-label="Search type">

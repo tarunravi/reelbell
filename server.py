@@ -34,11 +34,24 @@ def byte_range(value, size):
     return start, end
 
 
+def access_host(bind):
+    """Allow one HTTPS host behind a local, Access-validating tunnel only."""
+    host = os.getenv("CUEHOUSE_ACCESS_HOST", "").lower()
+    if not host:
+        return None
+    label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    if (bind != "127.0.0.1" or len(host) > 253 or not re.fullmatch(rf"(?:{label}\.)+[a-z]{{2,63}}", host)
+            or host.endswith(".localhost")):
+        raise ValueError("CUEHOUSE_ACCESS_HOST requires one DNS hostname and HOST=127.0.0.1")
+    return host
+
+
 class Server(ThreadingHTTPServer):
     request_queue_size = 64
 
     def __init__(self, address, app):
         self.app = app
+        self.access_host = access_host(address[0])
         super().__init__(address, Handler)
         self.hosts = {f"{host}:{port}" for host in ("localhost", "cuehouse.localhost", "127.0.0.1", "[::1]")
                       for port in (self.server_port, 19248)}
@@ -61,6 +74,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", mime)
         artwork = self.path.startswith(("/image/", "/anime-cover/", "/screen-cover/", "/title-art/")) and mime.startswith("image/")
         self.send_header("Cache-Control", "private, max-age=86400" if artwork else "no-store")
+        if self.server.access_host and self.headers.get("Host") == self.server.access_host:
+            self.send_header("Strict-Transport-Security", "max-age=31536000")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
@@ -83,15 +98,27 @@ class Handler(BaseHTTPRequestHandler):
     def request_ok(self):
         host = self.headers.get("Host")
         origin = self.headers.get("Origin")
-        # An explicit launcher click can load only the public HTML shell.
-        # Requests for media, state and actions must originate in the local app.
+        if len(self.headers.get_all("Host", [])) != 1 or len(self.headers.get_all("Origin", [])) > 1:
+            return False
+        remote = self.server.access_host is not None and host == self.server.access_host
+        if remote:
+            # cloudflared verifies the JWT signature, issuer and application audience
+            # before proxying to loopback. Never derive the origin from forwarded host headers.
+            if (self.client_address[0] != "127.0.0.1"
+                    or self.headers.get_all("X-Forwarded-Proto") != ["https"]
+                    or not self.headers.get("Cf-Access-Jwt-Assertion", "").strip()):
+                return False
+        elif host not in self.server.hosts:
+            return False
+        # A Google sign-in redirect may arrive without user activation. Only
+        # the HTML shell can be opened from a different site, never API or media.
         launcher = (self.command == "GET" and self.path == "/" and not origin
                     and self.headers.get("Sec-Fetch-Dest") == "document"
                     and self.headers.get("Sec-Fetch-Mode") == "navigate"
-                    and self.headers.get("Sec-Fetch-User") == "?1")
-        return (len(self.headers.get_all("Host", [])) == 1 and host in self.server.hosts
-                and (launcher or self.headers.get("Sec-Fetch-Site", "none") in ("none", "same-origin"))
-                and (origin == "http://" + host or (not origin and self.command != "POST")))
+                    and (remote or self.headers.get("Sec-Fetch-User") == "?1"))
+        expected = ("https://" if remote else "http://") + host
+        return ((launcher or self.headers.get("Sec-Fetch-Site", "none") in ("none", "same-origin"))
+                and (origin == expected or (not origin and self.command != "POST")))
 
     def dispatch(self):
         self.sent = False

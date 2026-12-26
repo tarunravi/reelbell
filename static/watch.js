@@ -142,7 +142,7 @@ function displaySeason(number,preferred){
     <div class="chapter-tools">
     ${active?`<select aria-label="Season" id="season-menu">${r.seasons.map(s=>`<option value="${s.season}" ${s===active?'selected':''}>Season ${s.season}</option>`).join('')}</select>`:known?`<b>Season ${season}</b>`:
     `<label>Season <input id="choose-season" type="number" min="0" max="999" value="${season}" required></label>`}
-    <input aria-label="Go to episode" type="number" min="1" max="9999" placeholder="Find #" id="ep-number">
+    <input aria-label="Go to episode" inputmode="numeric" enterkeyhint="go" type="number" min="1" max="9999" placeholder="Find #" id="ep-number">
     ${episodes.length>sliceSize?`<select aria-label="Episode range" id="ranges">${Array.from({length:Math.ceil(episodes.length/sliceSize)},(_,i)=>`<option value="${i}">${episodes[i*sliceSize]} – ${episodes[Math.min(episodes.length,(i+1)*sliceSize)-1]}</option>`).join('')}</select>`:''}
     <select id="watch-preference" aria-label="Preferred version"><option value="">Auto</option><option>Sub</option><option>Dub</option></select>
     </div><div id="episodes" role="group" aria-label="Episodes"></div>
@@ -224,6 +224,7 @@ function chooseEpisode(ep,autoplay){
       <div id="stage-prompt" role="status"><span>Checking sources…</span></div></div>
     <div class="watch-bar">
       <strong>${series?'Episode '+ep:esc(title)}</strong>
+      ${series?'<button id="episode-jump" aria-controls="chapters">Episodes ↓</button>':''}
       ${series?`<div class="step">
         <button id="previous" ${prev?'':'disabled'}>‹ Prev</button><button id="advance" ${next?'':'disabled'}>Next ›</button>
         <label><input type="checkbox" id="auto-next" ${w.autoNext?'checked':''}>Auto next</label></div>`:''}
@@ -237,6 +238,10 @@ function chooseEpisode(ep,autoplay){
     ${r.nextAt&&r.nextEpisode?`<p class="schedule">Next release · Episode ${r.nextEpisode} · ${esc(date(r.nextAt))}</p>`:''}`
   episodeHeading(w)
   if(series){
+    $('#episode-jump').onclick=()=>{
+      $('#chapters').scrollIntoView({block:'start'})
+      $('#episodes [aria-pressed=true]')?.focus({preventScroll:true})
+    }
     $('#previous').onclick=()=>chooseEpisode(prev,true)
     $('#advance').onclick=()=>chooseEpisode(next,true)
     $('#auto-next').onchange=e=>w.autoNext=e.target.checked
@@ -253,7 +258,7 @@ function chooseEpisode(ep,autoplay){
   if(library.length){
     $('#download-choice').innerHTML=`<a class="button save-copy" href="/download/${esc(library[0].id)}" download>↓ Save file</a><span>In library · ${bytes(library[0].size)}</span>`
   }else findDownloads(session)
-  if(autoplay&&innerWidth<800)center.scrollIntoView({block:'start'})
+  if(autoplay&&matchMedia('(max-width:800px), (max-height:500px) and (pointer:coarse)').matches)center.scrollIntoView({block:'start'})
   findLocal(session)
   findOnline(session,false)
 }

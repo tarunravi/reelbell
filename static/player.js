@@ -423,7 +423,21 @@ const openPlayer = (() => {
     find('.loader').hidden = true
     if(active)spinnerTimer = setTimeout(()=>find('.loader').hidden=false,350)
   }
+  // A small inline player can be shorter than a single group of options.
+  // Move the same controls into the top layer, keeping the video mounted.
+  const sheet=document.createElement('dialog'), deck=find('.deck')
+  sheet.className='player-sheet'
+  sheet.setAttribute('aria-labelledby','player-sheet-title')
+  sheet.innerHTML='<div><strong id="player-sheet-title"></strong><button data-dismiss>Done</button></div>'
+  screen.append(sheet)
+  sheet.oncancel=event=>{event.preventDefault();settings(false)}
+  function closeSheet(){
+    if(!sheet.open)return
+    sheet.close()
+    deck.append(options)
+  }
   function settings(show, sound=false) {
+    if(!show)closeSheet()
     if(!show && options.contains(document.activeElement))screen.focus({preventScroll:true})
     options.hidden = !show
     options.classList.toggle('show-tracks',show && sound)
@@ -433,8 +447,13 @@ const openPlayer = (() => {
       hidePreview()
       if(sound)drawTracks()
       else drawQuality()
+      if(theater.classList.contains('inline-player') && !document.fullscreenElement && screen.clientHeight<360){
+        find('#player-sheet-title').textContent=sound?'Audio and subtitles':'Playback settings'
+        sheet.append(options)
+        sheet.showModal()
+      }
       options.scrollTop=0
-      if(sound)tracks.querySelector('[aria-pressed=true]')?.focus({preventScroll:true})
+      if(sound && !sheet.open)tracks.querySelector('[aria-pressed=true]')?.focus({preventScroll:true})
     }
     wake()
   }
@@ -742,7 +761,7 @@ const openPlayer = (() => {
     session.extras=[]
     session.hls=session.remote && entry.hls===true
     if(inline && theater.parentNode!==stage)stage.replaceChildren(theater)
-    theater.classList.toggle('inline-player',inline)
+    theater.classList.toggle('inline-player',inline && !theater.classList.contains('window-player'))
     control('back').hidden=inline
     const episode=/^S(\d+)E(\d+)$/i.exec(entry.episode)
     const subtitle=episode?'Season '+Number(episode[1])+'  ·  Episode '+Number(episode[2]):[entry.kind,entry.year].filter(Boolean).join('  ·  ')
@@ -761,7 +780,7 @@ const openPlayer = (() => {
       control('next').querySelector('span').textContent='Next episode'
     }
     control('pip').hidden=!document.pictureInPictureEnabled || !video.requestPictureInPicture
-    control('full').hidden=!document.fullscreenEnabled
+    control('full').hidden=!inline && !document.fullscreenEnabled
     find('.feedback-note').hidden=failure.hidden=true
     screen.className='screen paused'
     control('fit').setAttribute('aria-pressed','false')
@@ -892,15 +911,28 @@ const openPlayer = (() => {
     else video.muted=!video.muted
     drawSound()
   }
+  function fullView(){
+    return document.fullscreenElement===screen || theater.classList.contains('window-player')
+  }
+  function windowPlayer(on){
+    // Some phone browsers only support native video fullscreen, losing custom controls.
+    theater.classList.toggle('window-player',on)
+    theater.classList.toggle('inline-player',!on)
+    screen.onfullscreenchange()
+  }
   async function fullscreen(){
-    if(!document.fullscreenEnabled)return
+    if(theater.classList.contains('window-player'))return windowPlayer(false)
     try{
       if(document.fullscreenElement===screen)await document.exitFullscreen()
-      else await screen.requestFullscreen()
-    }catch{note('Fullscreen isn’t available here.')}
+      else if(document.fullscreenEnabled)await screen.requestFullscreen()
+      else if(current?.inline)windowPlayer(true)
+    }catch{
+      if(current?.inline && !document.fullscreenElement)windowPlayer(true)
+      else note('Fullscreen isn’t available here.')
+    }
   }
   screen.onfullscreenchange=()=>{
-    label(control('full'),document.fullscreenElement===screen?'Exit fullscreen':'Enter fullscreen','F')
+    label(control('full'),fullView()?'Exit fullscreen':'Enter fullscreen','F')
     wake()
   }
   async function pictureInPicture(){
@@ -940,6 +972,7 @@ const openPlayer = (() => {
     const button=ev.target.closest('button')
     wake()
     if(firstTap){firstTap=false;return}
+    if(sheet.open && (ev.target===sheet || button?.hasAttribute('data-dismiss'))){settings(false);return}
     if(!options.hidden && !options.contains(ev.target) && button!==control('settings') && button!==languages){
       settings(false)
       if(!button)return
@@ -961,7 +994,7 @@ const openPlayer = (() => {
     if(current?.inline && !screen.contains(ev.target))return
     wake()
     const key=ev.key.toLowerCase()
-    if(key==='escape' && (!options.hidden || document.fullscreenElement===screen)){
+    if(key==='escape' && (!options.hidden || fullView())){
       ev.preventDefault()
       if(!options.hidden){
         const opener=options.classList.contains('show-tracks')?languages:control('settings')
@@ -980,6 +1013,8 @@ const openPlayer = (() => {
     if(!ev.repeat || ['rewind','forward'].includes(command))actions[command]()
   })
   function teardownPlayer(){
+    closeSheet()
+    if(theater.classList.contains('window-player'))windowPlayer(false)
     const at=playerPosition()
     if(current){
       save()

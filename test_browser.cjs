@@ -300,6 +300,27 @@ async function touchPlayer(browser,url){
   console.log('PASS touch, recovery and landscape')
 }
 
+async function expiredSession(browser,url){
+  const page=await browser.newPage({viewport:{width:320,height:568},hasTouch:true,isMobile:true})
+  page.setDefaultTimeout(5000)
+  // Browser request events can include the planned location of a manual redirect.
+  // Check what actually arrived at the fixture server.
+  await page.goto(url+'/#library')
+  await page.waitForFunction(()=>items.length)
+  await page.evaluate(()=>api('session-fixture',{}).catch(()=>{}))
+  const dialog=page.getByRole('dialog',{name:'Sign in again'})
+  await dialog.waitFor()
+  assert(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth))
+  await Promise.all([page.waitForEvent('load'),dialog.getByText('Sign in',{exact:true}).tap()])
+  await page.waitForFunction(()=>items.length)
+  const counts=await (await page.request.get(url+'/session-counts')).json()
+  assert.deepEqual(counts,{posts:1,followed:0})
+  assert.equal(await dialog.count(),0)
+  assert(page.url().endsWith('#library'))
+  await page.close()
+  console.log('PASS expired login handled without replaying the action')
+}
+
 async function run() {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(),'cuehouse-'))
   let server, browser
@@ -311,7 +332,26 @@ async function run() {
     execFileSync('ffmpeg',['-v','error','-i',clip,'-c','copy',path.join(temp,'tv','Overlook.S01E02.mkv')])
     fs.copyFileSync(path.join(temp,'tv','Overlook.S01E02.mkv'),path.join(temp,'tv','Overlook.S01E03.mkv'))
     server = spawn('python3',['-B','-c',`
-from server import Server, Cuehouse, byte_range, stream_client
+from server import Server, Handler, Cuehouse, byte_range, stream_client
+# A real HTTP redirect is needed for WebKit and Chromium to exercise the same fetch path.
+post,get=Handler.do_POST,Handler.do_GET
+counts=dict(posts=0,followed=0)
+def login_count(handler):
+    if handler.path == "/session-counts":
+        return handler.send(counts)
+    if handler.path == "/login-fixture":
+        counts['followed'] += 1
+    return get(handler)
+Handler.do_GET=login_count
+def login_fixture(handler):
+    if handler.path != "/api/session-fixture":
+        return post(handler)
+    counts['posts'] += 1
+    handler.rfile.read(int(handler.headers["Content-Length"]))
+    handler.send_response(302)
+    handler.send_header("Location", "/login-fixture")
+    handler.end_headers()
+Handler.do_POST = login_fixture
 from contextlib import contextmanager
 from io import BytesIO
 app=Cuehouse()
@@ -341,6 +381,8 @@ s.serve_forever()
     await require('./test_fragments.cjs')(browser,'http://127.0.0.1:'+port)
     await require('./test_shelves.cjs')(browser,'http://127.0.0.1:'+port)
     await require('./test_inline.cjs')(browser,'http://127.0.0.1:'+port)
+    await require('./test_mobile_watch.cjs')(browser,'http://127.0.0.1:'+port)
+    await expiredSession(browser,'http://127.0.0.1:'+port)
     await require('./test_player_options.cjs')(browser,'http://127.0.0.1:'+port)
     await require('./test_browse.cjs')(browser,'http://127.0.0.1:'+port)
     await require('./test_search.cjs')(browser,'http://127.0.0.1:'+port)

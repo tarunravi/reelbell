@@ -3,7 +3,8 @@ const path=require('node:path')
 
 module.exports=async function shelves(browser,origin){
   for(const width of [1440,820,390,320]){
-    const page=await browser.newPage({viewport:{width,height:880}})
+    const phone=width<=390
+    const page=await browser.newPage({viewport:{width,height:880},isMobile:phone,hasTouch:phone})
     page.setDefaultTimeout(6000)
     const errors=[]
     page.on('pageerror',e=>errors.push(e.message))
@@ -39,6 +40,30 @@ module.exports=async function shelves(browser,origin){
     await page.goto(origin)
     await page.waitForSelector('#chart-anime .match-card')
     await fit('home')
+    if(phone){
+      await page.evaluate(()=>scrollTo(0,document.body.scrollHeight))
+      assert(await page.evaluate(()=>{
+        const tabs=document.querySelectorAll('header nav a')
+        return tabs.length===5 && [...tabs].every(a=>{
+          const r=a.getBoundingClientRect()
+          return r.width>=44 && r.height>=44 && r.bottom<=innerHeight &&
+            a.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))
+        })
+      }))
+      await page.tap('nav a[href="#home"]')
+      await page.waitForFunction(()=>scrollY===0)
+      await page.tap('nav a[href="#library"]')
+      await page.waitForSelector('.collection')
+      await fit('library')
+      assert(await page.evaluate(()=>[...document.querySelectorAll('[data-action=filter]')].every(b=>b.offsetWidth>=44 && b.offsetHeight>=44)))
+      await page.tap('[data-action=filter][data-id=Series]')
+      assert.equal(await page.locator('.collection .card').count(),1)
+      await page.setViewportSize({width:width===320?568:844,height:width})
+      await fit('landscape-library')
+      await page.setViewportSize({width,height:880})
+      await page.tap('nav a[href="#home"]')
+      await page.waitForSelector('.hero')
+    }
     await page.click('[data-spot=forward]')
     await page.getByRole('heading',{name:titles[1]}).waitFor()
     await page.click('[data-spot=back]')
@@ -50,6 +75,10 @@ module.exports=async function shelves(browser,origin){
     await page.waitForSelector('#chart-movie .match-card')
     assert.equal(await page.locator('.chart:visible').count(),1)
     await fit('discover')
+    if(phone)assert(await page.evaluate(()=>{
+      const chips=[...document.querySelectorAll('[data-category]')].map(el=>el.getBoundingClientRect())
+      return chips.length===4 && chips.every(r=>r.width>=44 && r.height>=44 && r.top===chips[0].top)
+    }))
     await page.click('a[href="#settings"]')
     await page.click('.settings-nav a[href="#connections"]')
     await page.click('[data-test]:enabled')

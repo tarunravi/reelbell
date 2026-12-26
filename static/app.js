@@ -11,8 +11,30 @@ const section = (name,body,link='') => `<section><div class="heading"><h2>${esc(
 const line = (title,subtitle,action='') => `<div class="line"><div><strong>${esc(title)}</strong><p>${esc(subtitle)}</p></div>${action}</div>`
 const page = () => location.hash==='#services' ? 'sources' : location.hash.slice(1).split('?')[0] || 'home'
 let state, items=[], view=0, noticeTimer, filter='All', sort='Recent'
+function sessionExpired(){
+  let dialog=$('#sign-in')
+  if(!dialog){
+    dialog=document.createElement('dialog')
+    dialog.id='sign-in'
+    dialog.setAttribute('aria-labelledby','sign-in-title')
+    dialog.innerHTML='<div class="inside"><h2 id="sign-in-title">Sign in again</h2><p>Your session ended. Sign in to reconnect to your library.</p><div class="actions"><button class="primary">Sign in</button><button>Later</button></div></div>'
+    dialog.querySelector('.primary').onclick=()=>location.reload()
+    dialog.querySelector('button:last-child').onclick=()=>dialog.close()
+    document.body.append(dialog)
+  }
+  if(!dialog.open)dialog.showModal()
+}
+
 async function api(route,data) {
-  const res=await fetch('/api/'+route,data ? {method:'POST',headers:{'Content-Type':'application/json','X-Cuehouse':state.token},body:JSON.stringify(data),keepalive:route==='progress'} : {})
+  // An expired Access session redirects to sign-in. Only a user-initiated
+  // page load should follow it. Never forward a JSON action to another origin.
+  const init=data ? {method:'POST',headers:{'Content-Type':'application/json','X-Cuehouse':state.token},
+    body:JSON.stringify(data),keepalive:route==='progress'} : {}
+  const res=await fetch('/api/'+route,{...init,redirect:'manual'})
+  if(res.type==='opaqueredirect'||res.status===401||(res.status===403&&res.headers.get('content-type')?.startsWith('text/html'))){
+    sessionExpired()
+    throw Error('Sign in to reconnect.')
+  }
   const result=await res.json().catch(()=>{throw Error('Cuehouse is unavailable. Check your connection and try again.')})
   if(!res.ok) throw Error(result.error?.message||result.error||'Refresh the page to reconnect')
   return result
@@ -242,7 +264,7 @@ async function refresh(){
   const data=await api('home')
   if(current!==view) return
   state=data; items=data.library.sort((a,b)=>b.mtime-a.mtime)
-  document.querySelectorAll('nav a,.search').forEach(a=>{
+  document.querySelectorAll('header nav a').forEach(a=>{
     const selected=a.hash==='#'+(Object.hasOwn(settingsTabs,page())?'settings':page())
     a.classList.toggle('active',selected)
     if(selected)a.setAttribute('aria-current','page')
@@ -270,6 +292,14 @@ function fail(e){
   }
   notify(e.message||'Please try again')
 }
+// A second tap on the current tab returns to its top without resetting filters.
+$('header nav').addEventListener('click',event=>{
+  const current=event.target.closest('a[aria-current=page]')
+  if(!current||current.hash!=='#'+page()||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return
+  event.preventDefault()
+  scrollTo(0,0)
+  if(page()==='search')$('#find input').focus({preventScroll:true})
+})
 window.onhashchange=()=>{leaveWatch();theater.close();modal.close();scrollTo(0,0);refresh().catch(fail)}
 window.addEventListener('keydown',event=>{
   if(event.key!=='/'||event.altKey||event.ctrlKey||event.metaKey||modal.open||theater.open||event.target.matches('input,select,textarea'))return
@@ -291,6 +321,7 @@ document.onsubmit=async ev=>{
   if(modal.open)$('.message').textContent=''
   try{
     if(form.id==='find'){
+      if(matchMedia('(pointer:coarse)').matches)form.querySelector('input').blur()
       if(query.length<2)throw Error('Enter at least two characters.')
       if(searchKind()!=='all')return searchNow()
       submit.textContent='Searching…'

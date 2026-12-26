@@ -155,18 +155,17 @@
   .watch .viewing:not(:has(#chapters)){display:block}
 }
 @media(max-width:800px){
-  .watch{padding:14px 16px 0}
+  .watch{padding:14px 14px 0}
   .viewing,.watch .viewing:has(#related[hidden]){display:flex;flex-direction:column;align-items:stretch}
   #watch-center{order:-1}
   #episodes{max-height:310px;grid-template-columns:repeat(auto-fit,minmax(164px,1fr))}
   .watch-title{gap:10px;margin-bottom:14px}
-  .watch-title>a{height:34px;width:34px;font-size:20px}
+  .watch-title>a{font-size:20px}
   #watch-stage{border-radius:9px}
   .watch-bar{gap:6px;margin:10px 0 12px}
   #expand-watch{display:none}
   .expanded :is(#chapters,#related):not([hidden]){display:block}
   .step label{margin:0 2px}
-  .server-line strong{flex-basis:82px;font-size:11px;letter-spacing:.02em}
   #ranking button{max-width:100%}
   .watch-title h1{font-size:19px}
   .watch-title #overview{font-size:13px;padding:6px 10px}
@@ -181,10 +180,6 @@
   #download-choice{order:1;flex-basis:100%;flex-direction:row}
   #download-choice span{display:block;margin:0}
   .watch-title{gap:8px}
-  .watch-bar>strong{width:100%}
-  .step{width:100%;gap:8px}
-  .step label{margin-left:auto}
-  .step button{min-height:40px;background:#ffffff0c;padding-inline:12px}
   .server-line button{padding:9px 10px;text-align:left}
   .servers{padding:10px 12px 12px}
   .server-line>div{gap:6px}
@@ -202,4 +197,46 @@
   .step input{appearance:auto}
   .step input:before{display:none}
   #episodes [aria-pressed=true]{outline:2px solid Highlight;outline-offset:-3px}
+}
+
+#episode-jump{display:none}
+@media(max-height:500px) and (pointer:coarse){
+  #watch-stage{max-width:177.77dvh;margin-inline:auto}
+  .watch-title{margin-bottom:10px}
+}
+@media(max-width:800px){
+  .watch{padding-inline:max(14px,env(safe-area-inset-left)) max(14px,env(safe-area-inset-right))}
+  .watch-title>a,.watch-title #overview,.step button,.step label,#recheck,
+  .watch-bar #episode-jump,.chapter-tools input,.chapter-tools select,#episodes button,
+  .server-line button,#download-choice :is(.button,button){min-height:44px}
+  .watch-title>a{width:44px}
+  .watch-title h1{line-height:1.24}
+  .watch-bar{gap:4px 8px;margin:5px 0 10px}
+  .watch-bar>strong{width:auto;flex:1;min-width:0}
+  .watch-bar #episode-jump{display:block;color:var(--gold);background:none;border:none;padding-inline:5px;font-size:14px}
+  .step{width:100%;gap:7px}
+  .step button{background:#ffffff0c;padding-inline:12px;font-size:14px}
+  .step label{margin:0 2px 0 auto}
+  #chapters{scroll-margin-top:10px}
+  .chapter-tools input,.chapter-tools select{font-size:16px}
+  .chapter-tools b{display:flex;align-items:center;font-size:14px;padding-top:0}
+  #ep-number{max-width:86px}
+  .servers .watch-heading{gap:6px}
+  #server-rows{margin-top:4px}
+  .server-line{align-items:stretch;flex-direction:column;padding:10px 0;gap:6px}
+  .server-line strong{flex-basis:auto;letter-spacing:.06em;font-size:12px}
+  .server-line>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr))}
+  .server-line button{text-align:left;justify-content:space-between}
+  #ranking summary{padding-block:12px}
+}
+@media(max-width:560px){
+  .watch-title{margin-bottom:12px}
+  #watch-stage{margin-inline:-14px;width:calc(100% + 28px);border-radius:0}
+  #download-choice{gap:6px}
+  #download-choice :is(.button,button){padding-inline:8px;flex:1 1 auto;text-align:center}
+  #download-choice span{flex-basis:100%}
+}
+@media(max-width:359px){
+  .step button{padding-inline:8px}
+  #download-choice :is(.button,button){font-size:13px}
 }

@@ -50,17 +50,21 @@
 #title-list [aria-current],#title-list button:hover{background:#ffffff0a}
 #title-list :is([aria-current],button:hover) :is(b,svg){color:#ff8975}
 @media(max-width:760px){
-  .title-layout{display:grid;grid-template-columns:minmax(86px,25vw) minmax(0,1fr);column-gap:18px;row-gap:12px;padding-top:65px;align-items:center}
+  .title-layout{display:grid;grid-template-columns:minmax(86px,25vw) minmax(0,1fr);column-gap:18px;row-gap:12px;padding-top:clamp(24px,6svh,58px);align-items:center}
   .title-layout .cover{width:100%;grid-row:1/4}
   .title-story{display:contents}
-  .title-hero{padding-top:12px}
+  .title-hero{padding-top:8px}
+  #title-return,#title-more{min-height:44px}
+  .title-actions>*{flex:auto}
+  .title-actions{gap:8px}
+  .title-actions .primary,.title-actions .button{min-height:46px;justify-content:center}
   .title-story h1{font-size:clamp(27px,5.7vw,43px);margin:0}
   #title-meta,.title-tags{font-size:12px;letter-spacing:.02em;white-space:normal}
   #title-copy,#title-crew,.title-actions,.title-air,.title-story:first-child>*{grid-column:1/-1;margin-top:6px}
   #title-more{grid-column:1/-1;justify-self:start}
   .title-actions .primary,.title-actions .button,.title-actions button{padding:12px;font-size:14px}
   .title-head{gap:8px}
-  .title-head select{font-size:14px;padding:9px 10px}
+  .title-head select{font-size:16px;padding:9px 10px}
   #title-list{grid-template-columns:1fr}
   #title-list button{padding-inline:5px;gap:8px}
   .people{grid-auto-columns:110px}
