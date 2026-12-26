@@ -518,7 +518,12 @@ const openPlayer = (() => {
       catch{return error(remoteError())}
       if(current.captions)loadSidecar()
     }else{
-      video.src=current.remote?'/watch/'+entry.id:direct?'/play/'+entry.id:'/stream/'+entry.id+params
+      const path=current.remote?'/watch/'+entry.id:direct?'/play/'+entry.id:'/stream/'+entry.id+params
+      // Keep byte-range MP4 and online sources on their existing playback paths.
+      const webkit=!!window.ManagedMediaSource || navigator.vendor==='Apple Computer, Inc.'
+      if(direct || current.remote || !webkit ||
+        !attachFragments(video,path,info.audio?.length,info.duration-at,events.signal,
+          ()=>error('Playback interrupted. Try again or switch to compatibility mode.')))video.src=path
       if(current.subtitle!=null)showSubtitles()
     }
     if(autoplay)play()
