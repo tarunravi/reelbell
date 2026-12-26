@@ -150,8 +150,12 @@ class Requests:
                     if child.get("parent") == ident and child["state"] in ("waiting", "review", "failed", "checking"):
                         self.save(child, "cancelled", "Series monitoring stopped.")
                 return self.save(r, "cancelled", "Monitoring stopped. Existing transfers are unchanged.")
-            require(not any(j.get("request") == ident for j in self.store.all("jobs").values()),
-                    "Transfer already recorded. Review the client before taking action.")
+            existing = [(key, job) for key, job in self.store.all("jobs").items() if job.get("request") == ident]
+            if len(existing) == 1 and existing[0][1]["state"] == "Held · media verification failed":
+                digest, job = existing[0]
+                self.store.put("jobs", digest, dict(job, state="Transferring"))
+                return self.save(r, "transferring", "Rechecking the downloaded file. No new transfer.")
+            require(not existing, "Transfer already recorded. Review the client before taking action.")
             response = self.save(r, "checking", "Checking again.")
             self.signal.set()
             return response

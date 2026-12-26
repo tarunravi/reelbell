@@ -56,12 +56,26 @@ class TrackTests(TestCase):
         self.assertIn(b"A line of text", data)
         with patch("media.run") as run:
             self.assertEqual(media.captions(self.entry, info, "track=0"), data)
-            for q in ("", "track=1", "track=0&track=0", "track=0:s", "track=-1"):
+            for q in ("", "track=1", "track=0&track=0", "track=0:s", "track=-1", "track=0&at=60", "track=0&at=1"):
                 with self.assertRaises(Hold):
                     media.captions(self.entry, info, q)
             with self.assertRaises(ValueError):
                 media.captions(dict(self.entry, incoming=[]), info, "track=0")
             run.assert_not_called()
+
+    def test_matroska_font_limits(self):
+        font = dict(codec_type="attachment", tags={"mimetype":"font/ttf", "filename":"subtitle.otf"},
+                    extradata_size=1024)
+        self.assertEqual(media.ignored_fonts([font, font]), 2)
+        for tags in ({"mimetype":"font/ttf","filename":"file.exe"},
+                     {"mimetype":"font/ttf","filename":"../file.ttf"},
+                     {"mimetype":"text/html","filename":"f.ttf"}):
+            with self.assertRaises(Hold):
+                media.ignored_fonts([dict(font, tags=tags)])
+        with self.assertRaises(Hold):
+            media.ignored_fonts([font]*33)
+        with self.assertRaises(Hold):
+            media.ignored_fonts([dict(font, extradata_size=8*1024**2)]*3)
 
     def test_unsupported_tracks(self):
         streams = [{"codec_type": "video", "codec_name": "hevc", "pix_fmt": "yuv420p10le",

@@ -9,6 +9,7 @@ import socket
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
+from datetime import datetime, timezone
 from itertools import zip_longest
 from pathlib import Path
 from urllib.parse import quote
@@ -274,6 +275,33 @@ def screen(query):
     return rows[:6]
 
 
+def seasons(ident):
+    require(isinstance(ident, str) and SCREEN_ID.fullmatch(ident))
+    with request("https://v3-cinemeta.strem.io/meta/series/" + ident + ".json") as response:
+        require(response.status == 200 and response.headers.get_content_type() == "application/json")
+        meta = json.loads(response.read(8 * 1024 * 1024))["meta"]
+    require(meta.get("id") == ident and meta.get("type") == "series" and isinstance(meta.get("videos"), list))
+    now = datetime.now(timezone.utc)
+    released = {}
+    for video in meta["videos"]:
+        if not isinstance(video, dict):
+            continue
+        season, episode, stamp = video.get("season"), video.get("episode"), video.get("released")
+        if type(season) is not int or type(episode) is not int or min(season, episode) <= 0:
+            continue
+        if not isinstance(stamp, str):
+            continue
+        try:
+            airdate = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if airdate.tzinfo is not None and airdate <= now:
+            released.setdefault(season, set()).add(episode)
+    rows = [dict(season=s, episodes=sorted(released[s])) for s in sorted(released)]
+    require(len(json.dumps(rows)) < 64000)
+    return rows
+
+
 def video_meta(response, requested):
     require(response.status == (206 if requested else 200))
     require(response.headers.get_content_type() == "video/mp4")
@@ -324,6 +352,8 @@ def serve(sock):
             return send(sock, {"rows": anime(payload["query"])})
         if op == "screen":
             return send(sock, {"rows": screen(payload["query"])})
+        if op == "seasons":
+            return send(sock, {"rows": seasons(payload["ident"])})
         if op in ("cover", "screen_cover"):
             if op == "cover":
                 data, mime = cover(payload["filename"])

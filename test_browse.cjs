@@ -12,7 +12,8 @@ module.exports=async function browse(browser,url){
     const home={token:'test',library:[{...movie,title:'Winter Night',kind:'Series',episode:'S02E08'}],sources:[],recent:[],requests:[],history:{},streams:{items:[],sources:[]}}
     const anime={id:204,title:'Winter Night Season 2',format:'TV',aired:12,episodes:13,year:2026,
       status:'RELEASING',score:82,genres:['Adventure','Drama'],synopsis:'After crossing the summer sea the expedition returns home.',poster:'/anime-cover/example.jpg'}
-    const replies={home,screen:[{id:'tt014',title:'Winter Night',year:2002,format:'MOVIE',poster:'/screen-cover/'+'b'.repeat(32)}],
+    const replies={home,seasons:[{season:1,episodes:[1,3]},{season:2,episodes:[1,2,3]}],
+      screen:[{id:'tt033',title:'North Tyne',format:'SERIES',year:2005},{id:'tt014',title:'Winter Night',year:2002,format:'MOVIE',poster:'/screen-cover/'+'b'.repeat(32)}],
       stream_anime:[anime,{...anime,id:203,title:'Winter Night',year:2022,status:'FINISHED'}],
       picks:[{title:'Winter Night S02E12 1080p',quality:'1080p',reason:'S02E12 · 1080p',source:'North',checkable:true,id:'first'}],
       download:{id:'test',state:'transferring',message:'Sent to client'},episode_page:{name:'Test Site',url:'https://tv.invalid/watch/winter-night-season-2/ep-12'}}
@@ -34,7 +35,7 @@ module.exports=async function browse(browser,url){
     await page.goto(url+'/#search')
     await page.fill('#find input','Winter Night')
     await page.waitForSelector('.match-card')
-    await page.waitForFunction(()=>document.querySelectorAll('.match-card').length===3)
+    await page.waitForFunction(()=>document.querySelectorAll('.match-card').length===4)
     await fit()
     await page.locator('.match-card').first().click()
     await page.waitForSelector('#best:enabled')
@@ -52,6 +53,13 @@ module.exports=async function browse(browser,url){
     await page.click('#best')
     await page.getByText('Sent to client').waitFor()
     assert.deepEqual(calls.filter(([key])=>key==='download'),[['download',{title:'Winter Night',season:2,episode:12}]])
+    await page.keyboard.press('Escape')
+    await page.locator('[data-show=tt033]').click()
+    await page.waitForSelector('#season-menu')
+    assert.equal(await page.locator('[data-ep]').count(),3)
+    await page.selectOption('#season-menu','1')
+    assert.equal(await page.locator('[data-ep]').count(),2)
+    assert.equal(await page.locator('[data-ep="2"]').count(),0)
     await page.keyboard.press('Escape')
     await page.locator('[data-show=tt014]').click()
     assert.equal(await page.locator('[data-ep]').count(),0)

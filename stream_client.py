@@ -7,7 +7,7 @@ import time
 from contextlib import contextmanager
 
 from services import Hold, require
-from vpn_stream import COVER_FILE, COVER_LIMIT, RANGE
+from vpn_stream import COVER_FILE, COVER_LIMIT, RANGE, SCREEN_ID
 
 UNAVAILABLE = "The streaming VPN or provider is unavailable. Check the VPN and try again."
 
@@ -144,3 +144,12 @@ class Directory:
         require(isinstance(token, str) and len(token) == 32, "Unknown cover.")
         row = self.screen_catalog.lookup("/screen-cover/" + token)
         return _poster("screen_cover", ident=row["id"])
+
+    def seasons(self, ident):
+        require(isinstance(ident, str) and SCREEN_ID.fullmatch(ident), "Invalid series.")
+        with self.screen_catalog.lock:
+            require(any(row.get("id") == ident and row.get("format") == "SERIES"
+                        for _, rows in self.screen_catalog.searches.values() for row in rows),
+                    "Search for this series again.")
+        with channel("seasons", ident=ident) as (meta, _):
+            return meta["rows"]

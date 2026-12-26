@@ -144,20 +144,27 @@ def audio_index(info, values):
 
 
 def captions(entry, info, query):
-    match = re.fullmatch(r"track=([0-9]{1,4})", query)
+    match = re.fullmatch(r"track=([0-9]{1,4})(?:&at=([0-9]{1,6}))?", query)
     require(match and any(s["index"] == int(match[1]) for s in info["subtitles"]), "Subtitle track unavailable")
     index = int(match[1])
-    # Reuse a full track across seeks without keeping files open. Recheck file identity even on cache hits.
+    at = int(match[2] or 0)
+    window = 60
+    require(at < info["duration"] and at % window == 0, "Invalid caption window")
+    # Read ahead by one short window, preserving file timestamps and overlapping
+    # the seek so the player can retain a cue spanning the window boundary.
+    start = max(0, at - 10)
     with opened(entry) as f:
-        cache_key = (*fingerprint(os.fstat(f.fileno())), index)
+        cache_key = (*fingerprint(os.fstat(f.fileno())), index, at)
         require(CAPTIONS.acquire(timeout=2), "Captions busy. Try again.")
         try:
             if cache_key in CAPTION_CACHE:
                 CAPTION_CACHE.move_to_end(cache_key)
                 return CAPTION_CACHE[cache_key]
-            data = run(f, ["ffmpeg", "-nostdin", *source(f), "-map", f"0:s:{index}",
+            data = run(f, ["ffmpeg", "-nostdin", "-copyts", "-start_at_zero",
+                           "-t", str(at + window - start + 5), *source(f, start), "-to", str(at + window),
+                           "-map", f"0:s:{index}",
                            "-fs", str(CAPTION_LIMIT), "-f", "webvtt", "pipe:1"], 30)
-            require(data.startswith(b"WEBVTT") and b" --> " in data and len(data) < CAPTION_LIMIT,
+            require(data.startswith(b"WEBVTT") and len(data) < CAPTION_LIMIT,
                     "Subtitle track unavailable")
             CAPTION_CACHE[cache_key] = data
             if len(CAPTION_CACHE) > 8:
@@ -167,11 +174,29 @@ def captions(entry, info, query):
             CAPTIONS.release()
 
 
+def ignored_fonts(streams):
+    # Some Matroska files bundle subtitle fonts. Never extract, load or serve
+    # these blobs. Only text cues are mapped into WebVTT for browser rendering.
+    fonts = [s for s in streams if s["codec_type"] == "attachment"]
+    require(len(fonts) <= 32, "Too many attachments")
+    total = 0
+    for font in fonts:
+        tags = font.get("tags", {})
+        size = font.get("extradata_size", 0)
+        require(tags.get("mimetype", "").lower() in {"font/ttf", "font/otf", "application/x-truetype-font",
+                "application/vnd.ms-opentype", "application/x-font-ttf", "application/x-font-otf"}
+                and re.fullmatch(r"[^/\\\x00-\x1f]{1,220}\.(ttf|otf)", tags.get("filename", ""), re.I)
+                and isinstance(size, int) and 0 < size <= 8 * 1024**2, "Unsupported attachment")
+        total += size
+    require(total <= 16 * 1024**2, "Embedded fonts too large")
+    return len(fonts)
+
+
 def inspect(entry, verify=False):
     with opened(entry) as f:
         report = json.loads(run(f, ["ffprobe", *source(f), "-show_entries",
-                                    "format=format_name,duration:stream=codec_type,codec_name,pix_fmt,channels,width,height:"
-                                    "stream_tags=language,title:stream_disposition=default,forced,comment,attached_pic,"
+                                    "format=format_name,duration:stream=codec_type,codec_name,pix_fmt,channels,width,height,extradata_size:"
+                                    "stream_tags=language,title,filename,mimetype:stream_disposition=default,forced,comment,attached_pic,"
                                     "hearing_impaired,visual_impaired",
                                     "-of", "json"], 30))
         family = report["format"]["format_name"].split(",")[0]
@@ -182,6 +207,7 @@ def inspect(entry, verify=False):
         copy = video["codec_name"] == "h264" and video.get("pix_fmt") == "yuv420p"
         if verify:
             subtitles = [s for s in streams if s["codec_type"] == "subtitle"]
+            fonts = ignored_fonts(streams) if family == 'matroska' else 0
             require(family == {".mp4": "mov", ".mkv": "matroska"}.get(entry["path"].suffix.lower())
                     and 0 < seconds <= 43200
                     and video["codec_name"] in {"h264", "hevc"}
@@ -191,14 +217,15 @@ def inspect(entry, verify=False):
                     and 1 <= len(audio) <= 8 and set(audio) <= {"aac", "ac3", "eac3", "opus", "flac"}
                     and all(1 <= s["channels"] <= 8 for s in streams if s["codec_type"] == "audio")
                     and len(subtitles) <= 16 and all(s["codec_name"] in TEXT_CODECS for s in subtitles)
-                    and len(streams) == 1 + len(audio) + len(subtitles), "Unexpected streams")
+                    and len(streams) == 1 + len(audio) + len(subtitles) + fonts, "Unexpected streams")
             run(f, ["ffmpeg", "-xerror", "-abort_on", "empty_output+empty_output_stream",
                     *source(f), "-map", "0:v:0", "-map", "0:a", "-map", "0:s?",
                     "-c:s", "webvtt", "-f", "null", "-"], 7200)
             require(fingerprint(os.fstat(f.fileno())) == entry["incoming"], "File changed")
         sounds = tracks(streams, "audio")
         default = next((s["index"] for s in sounds if s["default"]), 0 if sounds else None)
-        return dict(duration=seconds, copy=copy, audio=sounds, defaultAudio=default,
+        return dict(duration=seconds, width=video.get('width'), height=video.get('height'),
+                    copy=copy, audio=sounds, defaultAudio=default,
                     subtitles=tracks(streams, "subtitle"),
                     direct=family == "mov" and copy and audio in ([], ["aac"]))
 

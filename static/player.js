@@ -54,40 +54,55 @@ const openPlayer = (() => {
     if(subs.length)group('Subtitles','subtitle',[{index:null,label:'Off'},...subs])
   }
   function showSubtitles(){
-    const old=video.querySelector('track')
-    if(old){
+    for(const old of video.querySelectorAll('track')){
       old.track.mode='disabled'
       old.remove()
     }
+    syncSubtitles()
+  }
+  function syncSubtitles(){
+    if(current.subtitle==null)return
+    const at=position(),start=Math.floor(at/60)*60
+    for(const old of video.querySelectorAll('track')){
+      if(Number(old.dataset.at)<start || Number(old.dataset.at)>start+60){
+        old.track.mode='disabled'
+        old.remove()
+      }
+    }
+    if(start<current.info.duration)loadCaptions(start)
+    if(at-start>=30&&start+60<current.info.duration)loadCaptions(start+60)
+  }
+  function loadCaptions(start){
+    if(video.querySelector('track[data-at="'+start+'"]'))return
     const selected=current.info.subtitles?.find(row=>row.index===current.subtitle)
     if(!selected)return
     const element=document.createElement('track')
+    element.dataset.at=start
     element.kind='subtitles'
     element.label=selected.label
     element.srclang=selected.language
     element.onload=()=>{
       if(element.parentNode!==video)return
       const track=element.track
-      // Each transcoded segment has its own zero. Keep cues spanning a seek.
-      if(current.offset){
-        for(const cue of Array.from(track.cues)){
-          if(cue.endTime<=current.offset)track.removeCue(cue)
-          else{
-            cue.startTime=Math.max(0,cue.startTime-current.offset)
-            cue.endTime-=current.offset
-          }
+      // Clip to adjacent windows before shifting to the transcoded segment's zero.
+      for(const cue of Array.from(track.cues||[])){
+        const a=Math.max(current.offset,start,cue.startTime),b=Math.min(cue.endTime,start+60)
+        if(b<=a)track.removeCue(cue)
+        else{
+          cue.startTime=a-current.offset
+          cue.endTime=b-current.offset
         }
       }
       track.mode='showing'
     }
     element.onerror=()=>{
       if(element.parentNode!==video)return
-      element.remove()
       current.subtitle=null
+      showSubtitles()
       drawTracks()
       note('Subtitles couldn’t load. Try another track.')
     }
-    element.src='/captions/'+current.entry.id+'?track='+selected.index
+    element.src='/captions/'+current.entry.id+'?track='+selected.index+'&at='+start
     video.append(element)
     element.track.mode='hidden'
   }
@@ -306,6 +321,7 @@ const openPlayer = (() => {
     })
     listen('error',()=>error(current.remote?'The stream couldn’t start. Check the VPN and use a direct MP4 link with seeking enabled.':'The video couldn’t load. Check the connection or try again.'))
     listen('timeupdate',()=>{
+      if(!dragging)syncSubtitles()
       if(!dragging)drawTime(position())
       if(Date.now()-lastWrite>10000)save()
     })

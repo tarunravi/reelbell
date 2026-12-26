@@ -109,16 +109,22 @@ function startSearch(){
   local()
 }
 
-function showTitle(r,preferred){
-  const {title,season,local}=optionsFor(r)
+function showTitle(r,preferred,seasonNumber){
+  const options=optionsFor(r)
+  const title=options.title
+  const active=r.seasons?.find(s=>s.season===seasonNumber)||r.seasons?.at(-1)
+  const season=active?.season??options.season
+  const local=active?items.filter(e=>e.kind==='Series'&&normalized(e.title)===normalized(title)&&Number(/^S(\d+)E/i.exec(e.episode)?.[1])===season):options.local
   const numbers=local.map(e=>Number(/E(\d+)$/i.exec(e.episode)?.[1])||0)
-  const known=r.aired!=null||r.status==='FINISHED'&&r.episodes!=null
-  const count=known?r.aired??r.episodes:Math.max(1,...numbers)
-  const ep=preferred>0&&preferred<=count?preferred:count
-  selectedShow={r,title,season,local,ep,count}
+  const known=active||r.aired!=null||r.status==='FINISHED'&&r.episodes!=null
+  const count=active?.episodes.length??(known?r.aired??r.episodes:Math.max(1,...numbers))
+  const episodes=active?.episodes||Array.from({length:Math.min(count,9999)},(_,i)=>i+1)
+  const ep=episodes.includes(preferred)?preferred:episodes.at(-1)||0
+  selectedShow={r,title,season,local,ep,episodes}
   const controls=serial(r)?`<div class="episode-heading">
-    <h2>Episodes</h2><span>Season ${season}</span>
-    ${count>40?`<select aria-label="Episode range" id="ranges">${Array.from({length:Math.ceil(count/40)},(_,i)=>`<option value="${i}">${i*40+1} – ${Math.min(count,(i+1)*40)}</option>`).join('')}</select>`:''}
+    <h2>Episodes</h2>
+    ${active?`<select aria-label="Season" id="season-menu">${r.seasons.map(s=>`<option value="${s.season}" ${s===active?'selected':''}>Season ${s.season}</option>`).join('')}</select>`:known?`<span>Season ${season}</span>`:''}
+    ${count>40?`<select aria-label="Episode range" id="ranges">${Array.from({length:Math.ceil(count/40)},(_,i)=>`<option value="${i}">${episodes[i*40]} – ${episodes[Math.min(count,(i+1)*40)-1]}</option>`).join('')}</select>`:''}
     ${!known?`<label>Season <input id="choose-season" type="number" min="1" max="999" value="${season}"></label>
       <label>Episode <input id="choose-ep" type="number" min="1" max="9999" value="${ep}"></label><button data-go-ep>Go</button>`:''}
     </div><div id="episodes" role="group" aria-label="Episodes"></div>`:''
@@ -133,13 +139,23 @@ function showTitle(r,preferred){
     <div class="watch-panel">${controls}<div id="watch-choice"></div></div>
   </article>`)
   if($('#ranges')){
-    $('#ranges').value=String(Math.floor((ep-1)/40))
-    $('#ranges').onchange=()=>chooseEpisode(Number($('#ranges').value)*40+1)
+    $('#ranges').value=String(Math.floor(episodes.indexOf(ep)/40))
+    $('#ranges').onchange=()=>chooseEpisode(episodes[Number($('#ranges').value)*40])
   }
-  chooseEpisode(ep)
+  if($('#season-menu'))$('#season-menu').onchange=()=>showTitle(r,null,Number($('#season-menu').value))
+  if(r.format==='SERIES'&&!r.seasons){
+    const panel=$('#watch-choice')
+    panel.innerHTML='<p>Finding episodes…</p>'
+    api('seasons',{id:r.id}).catch(()=>[]).then(rows=>{
+      if(!panel.isConnected||panel.dataset.chosen)return
+      r.seasons=rows
+      if(rows.length)showTitle(r,preferred,seasonNumber)
+      else chooseEpisode(ep)
+    })
+  }else chooseEpisode(ep)
 }
 function chooseEpisode(ep){
-  const s=selectedShow,{r,title,season,count}=s
+  const s=selectedShow,{r,title,season,episodes}=s
   s.ep=ep
   const episode=serial(r)?episodeCode(season,ep):''
   const choices=items.filter(e=>normalized(e.title)===normalized(title)&&
@@ -148,13 +164,13 @@ function chooseEpisode(ep){
   const streams=(state.streams?.items||[]).filter(e=>normalized(e.title)===key)
   if($('#episodes')){
     const start=Number($('#ranges')?.value||0)*40
-    $('#episodes').innerHTML=Array.from({length:Math.min(40,count-start)},(_,i)=>{
-      const n=start+i+1
+    $('#episodes').innerHTML=episodes.slice(start,start+40).map(n=>{
       const local=s.local.find(e=>Number(/E(\d+)$/i.exec(e.episode)?.[1])===n&&Number(/^S(\d+)/i.exec(e.episode)?.[1])===season)
       return `<button data-ep="${n}" aria-label="Episode ${n}${local?', in library':''}" aria-pressed="${n===ep}">${n}${local?'<i></i>':''}</button>`
     }).join('')
   }
   const panel=$('#watch-choice')
+  panel.dataset.chosen='true'
   if(!ep&&serial(r)){panel.innerHTML=empty('No episodes have aired yet.');return}
   const spec=serial(r)?{title,season,episode:ep}:{title:r.title,year:r.year}
   s.spec=spec
@@ -196,9 +212,9 @@ function chooseEpisode(ep){
     }
     const first=rows[0]
     best.disabled=false
-    best.textContent='↓ Download '+(first.quality==='Unknown'?'':first.quality)
+    best.textContent='↓ Download'
     best.onclick=()=>sendBest(best,'download',spec)
-    ranking.innerHTML=`<details class="pick-list"><summary>${esc(first.source)} · ${esc(first.reason)} · ${rows.length} match${rows.length===1?'':'es'}</summary>
+    ranking.innerHTML=`<details class="pick-list"><summary>Listed by ${esc(first.source)} · ${esc(first.reason)} · ${rows.length} match${rows.length===1?'':'es'}</summary>
       ${rows.map(releaseRow).join('')}</details>`
   }).catch(e=>{
     if(ranking.isConnected){ranking.innerHTML=`<p>${esc(e.message)}</p>`;setRequest()}
@@ -209,7 +225,7 @@ async function loadTracks(entry,box){
     const data=await api('probe/'+entry.id)
     if(!box.isConnected)return
     const select=(rows,name,off,initial)=>rows?.length?`<label>${name}<select aria-label="${name}">${off?'<option value="-1">Off</option>':''}${rows.map(t=>`<option value="${t.index}" ${initial===t.index?'selected':''}>${esc(t.label)}</option>`).join('')}</select></label>`:''
-    box.innerHTML=select(data.audio,'Audio',false,data.defaultAudio)+select(data.subtitles,'Subtitles',true,-1)
+    box.innerHTML=(data.width&&data.height?`<span class="soft">${data.width} × ${data.height}</span>`:'')+select(data.audio,'Audio',false,data.defaultAudio)+select(data.subtitles,'Subtitles',true,-1)
     const play=box.parentNode.querySelector('[data-action=play]')
     if(play)play.onclick=e=>{
       e.stopPropagation()
@@ -248,6 +264,6 @@ document.addEventListener('click',e=>{
   const season=Number($('#choose-season').value)
   if(!ep||!season)return
   selectedShow.season=season
-  selectedShow.count=0
+  selectedShow.episodes=[]
   chooseEpisode(ep)
 })

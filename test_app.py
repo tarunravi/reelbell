@@ -345,6 +345,19 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.app.staged(job)["episode"], "S01E03")
         self.assertEqual(self.app.staged(job)["title"], "Polar Day")
 
+    def test_retry_verifies_existing_file_only(self):
+        spec = dict(title="Polar Day", season=1, episode=3)
+        row = self.request("/api/download", spec)
+        self.app.requests.process(row["id"])
+        job = self.app.store.all("jobs")[self.digest]
+        self.app.store.put("jobs", self.digest, dict(job, state="Held · media verification failed"))
+        self.app.requests.reconcile()
+        retry = self.request("/api/retry_request", dict(id=row["id"]))
+        self.assertEqual(retry["state"], "transferring")
+        self.assertEqual(self.app.store.all("jobs")[self.digest]["state"], "Transferring")
+        self.app.requests.process(row["id"])
+        self.assertEqual(self.calls.count("/api/v2/torrents/start"), 1)
+
     def test_title_request(self):
         params = dict(title="Polar Day", kind="episode", season=1, episode=3, quality="1080p")
         result = self.make_request(**params)

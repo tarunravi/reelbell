@@ -97,6 +97,13 @@ class TestIsolation(unittest.TestCase):
             for option in ("BatchMode=yes", "UseKeychain=no", "ForwardAgent=no", "StrictHostKeyChecking=yes"):
                 self.assertIn("-o" + option, ssh)
 
+    def test_private_runtime_directory(self):
+        with patch.dict(os.environ, CUEHOUSE_WATCH_HOST=HOST, CUEHOUSE_SSH_HOST="box"):
+            with patch.object(player,"PROXY","/run/user/1000/cuehouse-https.sock"):
+                self.assertEqual(player.configuration(), (HOST,"box"))
+            with patch.object(player,"PROXY","/tmp/other.sock"), self.assertRaises(ValueError):
+                player.configuration()
+
     def test_probe_requires_working_connect(self):
         ssh = Mock()
         ssh.poll.return_value = None

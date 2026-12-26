@@ -396,6 +396,8 @@ class Cuehouse:
             return self.directory.status(check=True)
         if route == "stream_anime":
             return self.directory.anime(body.get("query"))
+        if route == "seasons":
+            return self.directory.seasons(body.get("id"))
         if route == "screen":
             return self.directory.screen(body.get("query"))
         if route == "episode_page":

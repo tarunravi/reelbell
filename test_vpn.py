@@ -302,6 +302,37 @@ class TestVPN(unittest.TestCase):
                 stream_client.Directory(None).screen("Orion")
             outbound.assert_not_called()
 
+    def test_seasons_only_for_known_series_and_released_numbered_episodes(self):
+        directory = stream_client.Directory(None)
+        ident = "tt0123456"
+        series = dict(id=ident, format="MOVIE")
+        directory.screen_catalog.searches["show"] = (0, [series])
+        with patch("vpn_stream.request") as outbound:
+            for invalid in (ident, "tt0123457", "tt0123456/other", None):
+                with self.assertRaises(Hold):
+                    directory.seasons(invalid)
+            with self.assertRaises(Hold):
+                vpn_stream.seasons("tt0123456?other")
+            outbound.assert_not_called()
+            series["format"] = "SERIES"
+            released = "2020-03-01T05:00:00.000Z"
+            videos = [dict(season=s, episode=e, released=released)
+                      for s, e in [(2, 3), (1, 1), (2, 1), (2, 3), (0, 2), (1, 0), (True, 9), (None, 1)]]
+            videos += [dict(season=2, episode=4, released=s)
+                       for s in (None, "unknown", "2999-01-01T00:00:00Z")]
+            response = outbound.return_value.__enter__.return_value
+            response.status = 200
+            response.headers.get_content_type.return_value = "application/json"
+            meta = dict(type="series", id=ident, videos=videos)
+            response.read.return_value = json.dumps(dict(meta=meta)).encode()
+            self.assertEqual(directory.seasons(ident), [dict(season=1, episodes=[1]),
+                                                       dict(season=2, episodes=[1, 3])])
+            outbound.assert_called_once_with("https://v3-cinemeta.strem.io/meta/series/tt0123456.json")
+            meta["id"] = "tt0123457"
+            response.read.return_value = json.dumps(dict(meta=meta)).encode()
+            with self.assertRaises(Hold):
+                directory.seasons(ident)
+
     def test_range_validation(self):
         for response in (Sample(302), Sample(200), Sample(mime="text/html"),
                          Sample(span="bytes 1-4/8"), Sample(span="bytes 0-3/3")):

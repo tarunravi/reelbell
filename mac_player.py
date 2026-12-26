@@ -16,7 +16,7 @@ PORT = 19249
 ORIGINS = {"http://" + host + ":19248" for host in ("cuehouse.localhost", LOOPBACK, "localhost")}
 HOSTS = {"cuehouse.localhost:19249", "127.0.0.1:19249"}
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-PROXY = "/run/cuehouse-browser/https.sock"
+PROXY = os.getenv("CUEHOUSE_PLAYER_SOCKET", "/run/cuehouse-browser/https.sock")
 SESSIONS = threading.BoundedSemaphore(2)
 QUIET = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -24,7 +24,8 @@ QUIET = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subproc
 def configuration():
     host = os.getenv("CUEHOUSE_WATCH_HOST", "").lower()
     ssh = os.getenv("CUEHOUSE_SSH_HOST", "")
-    if not (len(host) <= 253 and re.fullmatch(
+    if not (re.fullmatch(r"/run/(?:user/[0-9]+/cuehouse-https\.sock|cuehouse-browser/https\.sock)", PROXY)
+            and len(host) <= 253 and re.fullmatch(
             r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", host)
             and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,252}", ssh)):
         raise ValueError("Set CUEHOUSE_WATCH_HOST and CUEHOUSE_SSH_HOST.")
