@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import media
-from reelbell import Reelbell
+from cuehouse import Cuehouse
 from services import Hold, require
 
 STATIC = Path(__file__).parent / "static"
@@ -43,7 +43,7 @@ class Server(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     timeout = 60
-    server_version = "Reelbell"
+    server_version = "Cuehouse"
     sys_version = ""
 
     def log_message(self, *args):
@@ -89,11 +89,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send({}, status=403)
             if self.command == "POST":
                 if (not path.startswith("/api/") or self.headers.get_content_type() != "application/json"
-                        or not secrets.compare_digest(self.headers.get("X-Reelbell", ""), app.token)):
+                        or not secrets.compare_digest(self.headers.get("X-Cuehouse", ""), app.token)):
                     return self.send({}, status=403)
                 length = int(self.headers["Content-Length"])
                 require(0 < length <= 8192, "Invalid request")
-                return self.send(app.action(path[5:], json.loads(self.rfile.read(length))))
+                body = json.loads(self.rfile.read(length))
+                require(isinstance(body, dict), "Send a JSON object.")
+                return self.send(app.action(path[5:], body))
             if path in ASSETS:
                 asset = ASSETS[path]
                 return self.send(asset.read_bytes(), mimetypes.guess_type(asset)[0] or "application/octet-stream")
@@ -103,10 +105,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(app.home())
             if path == "/api/queue":
                 return self.send(app.queue())
+            if path == "/api/requests":
+                return self.send(app.requests.list())
             if path == "/api/catalog":
-                return self.send({name: [dict(title=t["title"], year=t["year"], monitored=t["monitored"],
-                                              available=t["available"]) for t in titles.values()]
-                                  for name, titles in app.store.all("catalog").items()})
+                return self.send([{"id": row["id"], "title": row["title"], "kind": row["kind"],
+                                   "year": row["year"], "episode": row["episode"]}
+                                  for row in app.library.values()])
             match = re.fullmatch(r"/(api/probe|image|play|stream)/([0-9a-f]{32})", path)
             if not match or match[2] not in app.library:
                 return self.send({}, status=404)
@@ -175,7 +179,7 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     os.umask(0o077)
-    app = Reelbell()
+    app = Cuehouse()
     server = Server((os.getenv("HOST", "127.0.0.1"), int(os.getenv("PORT", "19248"))), app)
     app.run()
     server.serve_forever()

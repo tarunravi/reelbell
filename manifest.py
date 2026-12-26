@@ -68,12 +68,13 @@ def manifest(data, release):
         root, digest = decode(data)
         require(set(root) <= {b"announce", b"announce-list", b"comment", b"created by",
                               b"creation date", b"encoding", b"info"}, reason)
-        trackers = [root[b"announce"]] + [t for tier in root.get(b"announce-list", []) for t in tier]
+        trackers = ([root[b"announce"]] if root.get(b"announce") else []) + [t for tier in root.get(b"announce-list", []) for t in tier]
         for tracker in trackers:
             parsed = urllib.parse.urlsplit(tracker.decode("ascii"))
             require(parsed.scheme in {"http", "https", "udp"} and parsed.hostname
                     and not parsed.username and not parsed.fragment, reason)
         info = root[b"info"]
+        require(b"files" not in info, "This release has multiple files. Choose a single video instead.")
         require(set(info) <= {b"length", b"name", b"pieces", b"piece length", b"private",
                               b"source", b"name.utf-8"}, reason)
         require(info.get(b"name.utf-8", info[b"name"]) == info[b"name"], reason)
@@ -82,12 +83,12 @@ def manifest(data, release):
                 and ".." not in name and len(name.encode()) <= 240, reason)
         stem = words(name[:-4])
         expected = re.sub(r"(?i)\.(?:mkv|mp4)$", "", release["title"])
-        require(stem and stem == words(expected)
-                and not re.search(r"\bs\d+e\d+(?: ?e\d+| \d{1,3}\b)|\b(?:pack|complete season)\b", stem)
+        require(stem and stem == words(expected), "The video name differs from the listing. Choose another release.")
+        require(not re.search(r"\bs\d+e\d+(?: ?e\d+| \d{1,3}\b)|\b(?:pack|complete season)\b", stem)
                 and not re.search(r"\b(?:exe|scr|bat|cmd|com|lnk|zip|rar|iso|js|sh|dll|msi|ps1)\b", stem)
                 and len(re.findall(r"s\d+e\d+", stem)) <= 1, reason)
         size, piece, pieces = info[b"length"], info[b"piece length"], info[b"pieces"]
-        require(type(size) is int and 0 < size == release["size"] <= 64 * 1024**3
+        require(type(size) is int and 0 < size <= 64 * 1024**3 and release["size"] in (0, size)
                 and type(piece) is int and 16384 <= piece <= 16777216 and not piece & (piece - 1)
                 and type(pieces) is bytes and len(pieces) == 20 * ((size + piece - 1) // piece), reason)
         return digest, name, size

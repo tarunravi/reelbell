@@ -1,100 +1,84 @@
-# Reelbell
+# Cuehouse
 
-A private, single-household cinema for Linux. Browse movies and series, save a list, resume playback, follow an episode, inspect configured sources and review transfers. The web UI, player and JSON API share one origin. Python's standard library, SQLite and FFmpeg handle the backend. The browser needs no extensions, cloud services or build step.
+A private movie and series library with one backend for the web app, command line and MCP. Cuehouse reads user-configured sources directly, monitors requests, checks files, controls its own transfers and plays local video. qBittorrent is the only external service needed for transfers. No indexer manager or separate movie, TV or playback server is required.
 
-## Run locally
+## Try it
 
-Use Linux with Python 3.11+, procfs, FFmpeg and ffprobe on PATH. The FFmpeg build needs libx264 and AAC. Run from this directory.
+Use Linux with Python 3.11+, procfs, FFmpeg and ffprobe on PATH. FFmpeg needs libx264 and AAC. Provide read-only movies/ and tv/ folders. The local library works without a download client or feeds.
 
 ```sh
-export MEDIA_ROOT=/media
-export DATA_DIR="$PWD/state"
-python3 server.py
+export MEDIA_ROOT=/media DATA_DIR="$PWD/state"
+python3 -B server.py
 ```
 
-Open **http://localhost:19248**. The library works with every integration unset. Supply read-only `movies/` and `tv/` subdirectories. A folder per film or series gives the best title matches. Standard S01E02 names work across season subfolders. Scans run at startup and about every two minutes. Library → Rescan requests another pass. A file's identifier depends on its relative location, so renaming it starts fresh history.
-
-For remote viewing, forward the service's loopback port over SSH and open the same localhost address.
+Open [Cuehouse](http://127.0.0.1:19248/). For another computer, forward the loopback port privately.
 
 ```sh
 ssh -N -L 127.0.0.1:19248:127.0.0.1:19248 your-server
 ```
 
-**Keep the service private.** Anyone who can connect can read the library and approve transfers. Host, Origin and CSRF checks protect browser requests, but they do not authenticate network clients. Do not expose this port to a shared network or public ingress. No remote analytics or external fonts are loaded.
+**Keep this service private.** Anyone who can access the port can read the library, change sources or request downloads. Host, Origin and CSRF checks are browser safeguards. There is no user login. Never publish the port on a shared network or via public ingress. Run one replica. Stop it before backing up the entire private data directory. This includes SQLite state, feed URLs and secrets, cached metadata, viewing activity, requests and posters.
+
+## Find and request
+
+1. Add your own public HTTPS RSS, Atom or Torznab feeds in **Sources**. Use Test, Refresh, Pause or Replace feed to fix an error. No sources are bundled. Secrets stay on the server after setup. Standard HTTPS on port 443 is required. Cross-site downloads, redirect chains, private addresses and invalid certificates are rejected. A failed poll keeps the last good snapshot and backs off from one minute to about an hour. Successful checks repeat every 15 minutes.
+2. Press **/** to search. The library and recent results filter as you type. Submit to search supported upstream feeds. Fixed RSS feeds can only return current entries. Search templates can place `{query}` in the URL. Torznab uses the search endpoint. Two optional JSON video list adapters are available through the API for compatible feeds.
+3. **Request** selects a specific release. **Request by title** checks the local library, matches the specified movie or episode, and waits for an exact match. Use a year to disambiguate films. A season and episode identify one episode. The optional quality filter accepts 720p, 1080p or 2160p. Automatic matching prefers 1080p, then 720p, then 2160p, then unknown resolution, and uses seed count within each group. It may inspect up to three matching manifests before submission. No alternate is tried after a submission attempt.
+4. A **series request** authorizes missing and future matching episodes from the selected season onward. Only episodes found on the configured feeds can be queued. Each check creates up to three new requests. Series transfers wait while three managed transfers are active. **Follow** is for alerts only. A follow never starts a transfer.
+5. **Queue** gives the same request IDs, state, error text and next check that agents see. Cancel stops pending work and leaves existing transfers alone. Requests and transfers survive restarts. Uncertain submissions are held for review. Check the client before attempting another release.
+
+Only request media you have permission to acquire. See [Agent tools](AGENTS-API.md) for CLI commands and MCP setup. Run `python3 cuehouse_cli.py mcp` on a machine with access to the local port. Set `CUEHOUSE_READ_ONLY=1` for inspection only.
+
+## Client and storage
+
+| Variable | Purpose |
+| --- | --- |
+| HOST, PORT | Defaults to 127.0.0.1 and 19248. Browser requests must use localhost, 127.0.0.1 or [::1]. |
+| MEDIA_ROOT | /media, read-only. A folder per film or show and S01E02 filenames work best. |
+| DATA_DIR | ./state in Python or /data in the container. Use private persistent storage. |
+| QBIT_URL | Trusted qBittorrent WebUI base URL. Requires v5 for file transfers and v5.3 for magnet metadata. |
+| QBIT_USERNAME_FILE, QBIT_PASSWORD_FILE | File paths for separate client credentials. Keep them outside the source tree. |
+| QBIT_TRUST_LOOPBACK | Set to 1 only for an existing client that already trusts local connections on literal 127.0.0.1 or [::1]. |
+| QBIT_SAVE_PATH | Dedicated staging folder inside the client. Defaults to /downloads/downloads/reelbell for compatibility. |
+| INCOMING_ROOT | Read-only mirror of exactly that staging folder. Defaults to /incoming. |
+
+Keep ordinary importers away from staging. The client must be able to create folders there. A one-file v1 MP4 or MKV manifest is required. Magnets are reduced to a v1 hash before qBittorrent retrieves metadata. A matching file name and exact size, when supplied, are checked. Only then is the job added stopped in a unique directory. The service checks ownership, path, file list, size, priority and zero progress before starting. Existing jobs are never started, stopped or deleted. External concurrent changes cannot be made atomic with the client API.
+
+Completed files must pass container, stream, size, link and decode checks before becoming playable from staging. The current completion policy requires H.264 video and AAC audio. Multi-file packs, archives, unsupported codecs and mismatched names require another release. There is no automatic file moving, renaming, cleanup or replacement of an existing copy. Run patched media decoders with resource limits and OS isolation. The client handles peer traffic independently.
+
+Local files are scanned about every two minutes. Compatible MP4 supports byte ranges. Other library media uses fragmented MP4 with remuxing or CPU transcoding. Two streaming workers can run at once. There is no HDR tone mapping, subtitle picker or automatic artwork eviction. A changed relative path starts new history. Existing installations can retain the previous SQLite filename. Reconfigure direct feeds when migrating from an older proxy-based installation.
 
 ## Container
 
 ```sh
-docker build -t reelbell:local .
-docker run --rm --name reelbell -p 127.0.0.1:19248:19248 \
-  -e HOST=0.0.0.0 -v /media:/media:ro -v reelbell-state:/data \
-  --read-only --cap-drop=ALL --security-opt=no-new-privileges reelbell:local
+docker build -t cuehouse:local .
+docker run --rm --name cuehouse -p 127.0.0.1:19248:19248 \
+  -e HOST=0.0.0.0 -v /media:/media:ro -v cuehouse-state:/data \
+  --read-only --cap-drop=ALL --security-opt=no-new-privileges cuehouse:local
 ```
 
-The image runs as UID/GID 65532. Allow that identity to read media and secret mounts, and write its private state volume. Use one replica. For pod networking set HOST explicitly, restrict ingress to the private forwarding path, and send `Host: localhost:19248` for HTTP probes. A TCP probe also works. Only the state volume needs writes. Back it up while the service is stopped. It contains a SQLite database with viewing activity, catalog metadata, source references and the transfer ledger, plus cached artwork. Keep this directory private and separate from source control. Set disk and CPU limits appropriate for your server. The artwork cache has no automatic eviction.
+The container runs as UID/GID 65532. Set up the mounts and environment above to enable transfers. A client on a different network namespace needs credentials and a private address reachable from the container.
 
-## Settings
+## API and tests
 
-| Environment | Default or meaning |
-|---|---|
-| HOST, PORT | 127.0.0.1 and 19248. Allowed HTTP hosts are localhost, 127.0.0.1 and [::1] on the bound port or 19248. |
-| MEDIA_ROOT | /media, read-only |
-| DATA_DIR | ./state for local Python, /data in the image |
-| RADARR_URL, RADARR_API_KEY_FILE | Optional Radarr base URL and path to a read-only API key file |
-| SONARR_URL, SONARR_API_KEY_FILE | Optional Sonarr base URL and key file |
-| PROWLARR_URL, PROWLARR_API_KEY_FILE | Optional Prowlarr base URL and key file |
-| QBIT_URL, QBIT_USERNAME_FILE, QBIT_PASSWORD_FILE | Optional qBittorrent WebUI base URL and two separate credential files |
-| QBIT_TRUST_LOOPBACK | Optional. Set to 1 only if the existing WebUI already trusts local callers and shares this host. Requires a literal 127.0.0.1 or [::1] URL. Skips the credential files and checks the client version directly. |
-| QBIT_SAVE_PATH | /downloads/downloads/reelbell in the client's filesystem |
-| INCOMING_ROOT | /incoming, read-only view of exactly QBIT_SAVE_PATH |
+GET /healthz checks the process and scan timestamp. GET /api/home contains local videos, recent offers, feeds, follow alerts, requests and a session token. GET /api/catalog, /api/requests and /api/queue return local titles, requests and the client queue. POST JSON to /api/ with the action name appended, send the exact local Origin and pass the token as X-Cuehouse.
 
-Use trusted HTTP(S) service base URLs including any base prefix, without credentials, query strings or API suffixes. Mount secrets as individual plain text files. Keep credentials out of configuration examples, query strings and browser code. Set up the staging directory separately from the library before enabling transfers. Only qBittorrent writes there. Do not let an automatic importer move or rename its contents.
-
-## What happens
-
-- **Library and playback.** Radarr and Sonarr enrich local folders by matching the final directory name. Services shows catalog availability, monitoring, quality profiles and indexer flags. These connections are read-only. Artwork comes from local poster.jpg or fanart.jpg, the connected media manager, or a generated frame. Supported H.264/AAC MP4 uses HTTP ranges. Other supported containers use fragmented MP4, copying compatible H.264 or transcoding to H.264 and stereo AAC on CPU. Use the seek bar below a stream to reopen it at a time offset. Compatibility mode forces encoding. Two simultaneous streaming workers are allowed. Remux seeks can start near a keyframe. Browser support varies. There is no HDR tone mapping, subtitle selection or multichannel output in compatibility mode.
-- **Discover.** Only enabled torrent indexers returned by the configured Prowlarr are searched. Each indexer's Torznab movie and TV feed is checked about every 15 minutes. Failures keep the last good snapshot and retry after 1, 2 and 4 minutes, then wait for Services → Retry. When Prowlarr reports a temporary pause, Services shows the scheduled retry time and polling resumes automatically after the pause. Scheduling is approximate and upstream latency can delay the next check. Follows highlight matching titles in those snapshots above a chosen season and episode threshold. This includes existing matches. It is a rolling list, without push notifications or a historical feed archive. Configure sources in Prowlarr.
-- **Approval.** Select Check release to request metadata through the same configured Prowlarr origin. No browser-supplied URL is accepted. Redirects, magnets, archives, links, multi-file releases, unknown extensions, v2/hybrid metadata, alternate paths and mismatched sizes or titles stay out of the client. The conservative v1 policy requires one matching regular MP4 or MKV up to 64 GiB and a complete piece table. Only authorize material you have permission to download. A one-use approval expires after two minutes.
-- **Transfer.** Confirmation checks qBittorrent 5, rejects existing hashes, records intent and adds the approved bytes stopped under a unique tag and directory. Before starting, it checks the hash, ownership, location, stopped state, zero progress, full file list, size and priority. A mismatch or lost response leaves a review record and no automatic retry. Inspect the client manually. There are no endpoints to start, stop or delete existing jobs. The client's API cannot make concurrent external edits atomic, so avoid other writers for managed jobs. Use a supported, isolated client and verify its stopped-add behavior with disposable legal media before entrusting it with transfers.
-- **Completion.** The verifier checks a completed transfer's single regular file, size, link count, container, H.264 video and AAC audio and decodes it before making it playable in place. Changed files lose eligibility. Verification may take time. Files remain in staging. No library import, cleanup or deletion occurs. Malformed or incompatible media stays held. Metadata validation cannot guarantee harmless content. Run patched decoders with OS isolation, resource limits and restricted network access. qBittorrent handles trackers and peers independently.
-
-## HTTP interface
-
-GET endpoints use opaque media IDs from the home response.
-
-| Path | Result |
-|---|---|
-| /healthz | Process health and last scan time, independent of upstream availability |
-| /api/home | Library, history, saved IDs, follows, feed status, offers, managed jobs, integrations and CSRF token |
-| /api/catalog | Redacted Radarr and Sonarr title inventory |
-| /api/queue | Read-only qBittorrent job summary |
-| /api/probe/{id} | Duration and playback capability |
-| /image/{id} | Poster, or add ?wide for a backdrop |
-| /play/{id} | Direct MP4 with single byte ranges |
-| /stream/{id}?start=0 | Fragmented MP4, add &encode=1 for forced transcoding |
-
-POST JSON to /api/ followed by an action below. Include the exact local HTTP Origin and the home response's token in the X-Reelbell header. Refresh after a process restart.
-
-| Action | JSON fields |
-|---|---|
-| scan | empty object |
-| progress | id, position and duration in seconds, done boolean |
-| save | id, saved boolean |
-| follow | title, season, after |
-| unfollow, retry | id of follow or feed |
+| Action | Input |
+| --- | --- |
 | search | query |
-| check | id of a server-issued offer |
-| confirm | single-use ticket from check |
-
-## Verification
+| request | offerId or title with optional kind, year, season, episode and quality |
+| retry_request, cancel_request | request id |
+| source_add | name, url, kind and optional apiKey |
+| source_edit | id and changed settings, including enabled |
+| source_test, source_remove, retry | source id |
+| follow, unfollow | title, season and after, or follow id for removal |
+| scan, save, progress | empty object, id and saved, or id, position, duration and done |
 
 ```sh
-python3 -B -m unittest -v
+python3 -B -m unittest -q
 node --check static/app.js
-# Optional, with Playwright and its Chromium binary installed
+# Requires Playwright and its Chromium build
 node test_browser.cjs
 ```
 
-The Python tests also need libx265 to generate the HEVC fixture. The tests create synthetic videos, an isolated database and loopback HTTP fixtures. They cover byte ranges, decode and playback, persistence, origin checks, redaction, feed outages, approval, duplicate jobs, stopped-state checks, lost responses and staged verification. The optional Chromium test runs the app on a random loopback port at desktop and phone widths. These checks do not establish compatibility with a particular live installation.
-
-DM Sans and Bodoni Moda are bundled under the SIL Open Font License. See the license texts in static/fonts.
+Tests generate synthetic media, use temporary storage and simulate feeds and transfers. They require FFmpeg with libx265 for the HEVC case. The DM Sans and Bodoni Moda fonts are bundled under the SIL Open Font License. See static/fonts for the license texts.

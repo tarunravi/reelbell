@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from manifest import manifest
-from reelbell import Reelbell
+from cuehouse import Cuehouse
 from server import Server
 from services import Hold
 
@@ -46,32 +46,18 @@ class Fixtures(BaseHTTPRequestHandler):
         path = self.path.partition("?")[0]
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         test.calls.append(path)
-        if not path.startswith("/api/v2/") and self.headers.get("X-Api-Key") != "private-value":
-            self.send_error(403)
-            return
-        link = test.url + "/7/download?link=selection&apikey=private-value"
         responses = {
-            "/api/v1/indexer": [dict(name="North", id=7, enable=True, protocol="torrent"),
-                                dict(name="Other", id=8, enable=False, protocol="torrent")],
-            "/api/v1/search": [dict(indexerId=7, protocol="torrent", title=TITLE, size=test.size,
-                                    downloadUrl=link, seeders=5)],
-            "/7/api": (f"<rss><channel><item><title>{TITLE}</title><size>{test.size}</size>"
-                       f"<link><![CDATA[{link}]]></link></item></channel></rss>").encode(),
-            "/7/download": test.meta,
+            "/api/v2/torrents/fetchMetadata": {"info": {"files": test.files}},
+            "/api/v2/torrents/saveMetadata": test.meta,
             "/api/v2/auth/login": b"Ok.",
             "/api/v2/app/version": b"v5.1.0",
             "/api/v2/torrents/info": test.jobs,
             "/api/v2/torrents/files": test.files,
             "/api/v2/torrents/start": b"",
-            "/api/v3/movie": [dict(id=1, path="/private/Solstice", title="Solstice", year=2025,
-                                  hasFile=True, monitored=True, overview="The last day of summer.")],
-            "/api/v3/qualityprofile": [dict(name="HD")],
-            "/api/v3/indexer": [dict(name="Cinema", enableRss=True, fields=["private-value"])],
-            "/api/v3/system/status": dict(version="6.0", appData="/private"),
         }
         if path == "/api/v2/torrents/add":
             test.submission = body
-            tag = re.search(rb"reelbell-[a-f0-9]{32}", body)[0].decode()
+            tag = re.search(rb"cuehouse-[a-f0-9]{32}", body)[0].decode()
             test.jobs.append(dict(hash=test.digest, tags=tag, state="stoppedDL",
                                   save_path=test.app.save + "/" + tag, auto_tmm=False,
                                   total_size=test.size, size=test.size, completed=0,
@@ -129,15 +115,30 @@ class Tests(unittest.TestCase):
         secret = state / "secret"
         secret.write_text("private-value")
         env = dict(MEDIA_ROOT=str(self.root), INCOMING_ROOT=str(state), DATA_DIR=str(state),
-                   QBIT_SAVE_PATH="/private", QBIT_URL=self.url, QBIT_TRUST_LOOPBACK="0", RADARR_URL=self.url,
-                   PROWLARR_URL=self.url, SONARR_URL="")
-        for field in ["PROWLARR_API_KEY", "RADARR_API_KEY", "QBIT_USERNAME", "QBIT_PASSWORD"]:
+                   QBIT_SAVE_PATH="/private", QBIT_URL=self.url, QBIT_TRUST_LOOPBACK="0")
+        for field in ["QBIT_USERNAME", "QBIT_PASSWORD"]:
             env[field + "_FILE"] = str(secret)
         config = patch.dict(os.environ, env)
         config.start()
         self.addCleanup(config.stop)
-        self.app = self.server.app = Reelbell()
+        self.app = self.server.app = Cuehouse()
         self.addCleanup(self.app.store.db.close)
+        self.addCleanup(self.app.pool.shutdown)
+        self.source = self.app.sources.add(dict(name="North", kind="rss", url="https://north.invalid/feed"))
+        self.sid = self.source["id"]
+        self.offer = f'<item><title>{TITLE}</title><size>{self.size}</size><link>https://north.invalid/one.torrent</link></item>'
+        self.feed = f"<rss><channel>{self.offer}</channel></rss>".encode()
+        def read(address, limit):
+            if address == "https://north.invalid/feed":
+                if self.error == "feed":
+                    raise Hold("Source timed out.")
+                return self.feed
+            if address == "https://north.invalid/one.torrent":
+                return self.meta
+            raise AssertionError("No other remote reads expected")
+        fixture = patch("sources._read", side_effect=read)
+        fixture.start()
+        self.addCleanup(fixture.stop)
         self.mock.test = self
         self.app.scan()
         self.error = None
@@ -148,7 +149,7 @@ class Tests(unittest.TestCase):
     def request(self, path, data=None, status=200, **headers):
         conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)
         if data is not None:
-            headers = {"Origin": "http://localhost:19248", "X-Reelbell": self.app.token,
+            headers = {"Origin": "http://localhost:19248", "X-Cuehouse": self.app.token,
                        "Content-Type": "application/json", **headers}
         conn.request("POST" if data is not None else "GET", path, json.dumps(data) if data is not None else None,
                      {"Host": "localhost:19248", **headers})
@@ -178,7 +179,7 @@ class Tests(unittest.TestCase):
         self.request("/api/home", status=403, Host="other.invalid")
         self.request("/api/home", status=403, **{"Sec-Fetch-Site": "cross-site"})
         self.request("/api/scan", {}, status=403, Origin="http://other.invalid")
-        self.request("/api/scan", {}, status=403, **{"X-Reelbell": ""})
+        self.request("/api/scan", {}, status=403, **{"X-Cuehouse": ""})
         self.request("/api/scan", {})
         self.request("/../server.py", status=404)
 
@@ -199,7 +200,7 @@ class Tests(unittest.TestCase):
                            input=output, check=True)
         self.request("/api/progress", dict(id=tv, position=1, duration=2, done=False))
         self.request("/api/save", dict(id=tv, saved=True))
-        other = Reelbell()
+        other = Cuehouse()
         self.assertIn(tv, other.home()["saved"])
         self.assertEqual(other.home()["history"][tv]["position"], 1)
         other.store.db.close()
@@ -218,58 +219,111 @@ class Tests(unittest.TestCase):
         subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", "-", "-f", "null", "-"],
                        input=output, check=True)
 
-    def test_catalog(self):
-        self.app.sync_arr("RADARR")
-        self.app.scan()
-        home = self.request("/api/home")
-        self.assertEqual(home["services"]["RADARR"]["profiles"], ["HD"])
-        self.assertEqual(self.request("/api/catalog")["RADARR"][0]["title"], "Solstice")
-
-    def test_enclosure_and_bad_item(self):
-        body = (f'<rss><channel><item><title>Invalid</title><size>?</size></item>'
-                f'<item><title>{TITLE}</title><link>{self.url}/7/download?link=abc</link>'
-                f'<enclosure length="{self.size}"/></item></channel></rss>').encode()
-        with patch.object(self.app.prowl, "call", return_value=body):
-            rows = self.app.prowl.feed(7, "North")
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["size"], self.size)
-        self.assertEqual(rows[0]["route"], "/7/download?link=abc")
-
-    def test_upstream_pause_keeps_good_snapshot_and_resumes(self):
-        self.app.poll(7, "North", dict(due=0))
-        prev = self.app.store.all("feeds")["7"]
-        status = [{"indexerId": 7, "disabledTill": "2099-12-25T20:00:00Z"}, {"disabledTill": None}]
-        with patch.object(self.app.prowl, "call", return_value=status):
-            until = self.app.prowl.cooldowns()[7]
-        self.calls.clear()
-        self.app.poll(7, "North", dict(prev, due=None, failures=4), until)
-        paused = self.app.store.all("feeds")["7"]
-        self.assertEqual(paused["rows"], prev["rows"])
-        self.assertEqual(paused["due"], until)
-        self.request("/api/retry", dict(id="7"), status=409)
-        self.assertEqual(self.calls, [])
-        with patch("reelbell.now", return_value=until + 1):
-            self.app.poll(7, "North", paused)
-        recovered = self.app.store.all("feeds")["7"]
-        self.assertEqual(self.calls, ["/7/api"])
-        self.assertNotIn("pausedUntil", recovered)
-        self.assertEqual(recovered["failures"], 0)
+    def test_local_catalog(self):
+        rows = self.request("/api/catalog")
+        self.assertEqual(len(rows), 2)
+        self.assertIn("Solstice", [item["title"] for item in rows])
+        self.assertNotIn("services", self.request("/api/home"))
 
     def test_feed(self):
-        self.app.poll(7, "North", dict(due=0))
+        self.app.poll(self.source, dict(due=0))
         self.request("/api/follow", dict(title="Polar Day", season=1, after=2))
         self.assertTrue(self.request("/api/home")["recent"][0]["following"])
-        self.error = "/7/api"
-        for count in range(1, 5):
-            prev = self.app.store.all("feeds")["7"]
-            self.app.poll(7, "North", dict(prev, due=0))
-            new = self.app.store.all("feeds")["7"]
+        self.error = "feed"
+        for count in range(1, 6):
+            prev = self.app.store.all("snapshots")[self.sid]
+            self.app.poll(self.source, dict(prev, due=0))
+            new = self.app.store.all("snapshots")[self.sid]
             self.assertEqual(new["failures"], count)
+            self.assertIn("timed out", new["error"])
             self.assertEqual(len(new["rows"]), 1)
-        self.assertIsNone(new["due"])
-        self.request("/api/retry", dict(id="7"))
-        self.assertEqual(self.app.store.all("feeds")["7"]["due"], 0)
+        self.assertIsNotNone(new["due"])
+        self.request("/api/retry", dict(id=self.sid))
+        self.assertEqual(self.app.store.all("snapshots")[self.sid]["due"], 0)
         self.assertFalse(self.jobs)
+
+    def make_request(self, **args):
+        row = self.request("/api/request", args)
+        self.app.requests.process(row["id"])
+        return self.app.requests.rows()[row["id"]]
+
+    def test_title_request(self):
+        params = dict(title="Polar Day", kind="episode", season=1, episode=3, quality="1080p")
+        result = self.make_request(**params)
+        self.assertEqual(result["state"], "transferring", result)
+        self.assertEqual(self.make_request(**params)["id"], result["id"])
+        self.assertEqual(self.calls.count("/api/v2/torrents/start"), 1)
+        self.request("/api/cancel_request", {"id":result["id"]}, status=409)
+        other = Cuehouse()
+        self.assertEqual(other.requests.list()[0]["state"], "transferring")
+        other.store.db.close()
+        other.pool.shutdown()
+
+    def test_release_request(self):
+        result = self.request("/api/search", {"query":"Polar Day"})[0]
+        self.assertTrue(result["checkable"])
+        self.assertNotIn("route", result)
+        request = self.make_request(offerId=result["id"])
+        self.assertEqual(request["state"], "transferring")
+        self.assertNotIn("selected", self.request("/api/requests")[0])
+        self.assertEqual(len(self.jobs), 1)
+
+    def test_no_match_and_duplicate_library(self):
+        self.assertEqual(self.make_request(title="Solstice", kind="movie")["state"], "ready")
+        params = dict(title="Polar Day", kind="episode", season=1, episode=1)
+        self.assertEqual(self.make_request(**params)["state"], "ready")
+        waiting = self.make_request(title="Polar Day S01E02")
+        self.assertEqual(waiting["state"], "waiting")
+        self.assertEqual(self.make_request(title="Polar Day S01E03", quality="720p")["state"], "waiting")
+        self.assertEqual(self.make_request(title="Polar", kind="movie")["state"], "waiting")
+        self.assertEqual(self.request("/api/cancel_request", {"id":waiting["id"]})["state"], "cancelled")
+        self.assertFalse(self.jobs)
+
+    def test_ambiguous_releases(self):
+        offers = self.offer.replace(TITLE, "Polar.Day.1998.1080p")+self.offer.replace(TITLE, "Polar.Day.2020.1080p")
+        self.feed = f"<rss><channel>{offers}</channel></rss>".encode()
+        self.assertEqual(self.make_request(title="Polar Day", kind="movie")["state"], "review")
+        self.assertFalse(self.jobs)
+
+    def test_series_and_stop(self):
+        self.app.poll(self.source, dict(due=0))
+        series = self.make_request(title="Polar Day", kind="series")
+        self.assertEqual(series["state"], "waiting")
+        child, = (r for r in self.app.requests.list() if r.get("parent"))
+        self.assertEqual((child["season"], child["episode"]), (1,3))
+        self.request("/api/cancel_request", {"id":series["id"]})
+        self.app.requests.process(child["id"])
+        self.assertFalse(self.jobs)
+        self.assertEqual(self.app.requests.rows()[child["id"]]["state"], "cancelled")
+
+    def test_source_changes_invalidate_offers(self):
+        self.app.poll(self.source, dict(due=0))
+        result = self.request("/api/home")["recent"][0]
+        self.request("/api/source_edit", dict(id=self.sid,enabled=False))
+        self.assertFalse(self.request("/api/home")["recent"])
+        self.request("/api/request", dict(offerId=result["id"]), status=409)
+        self.request("/api/source_remove", dict(id=self.sid))
+        self.assertFalse(self.request("/api/home")["sources"])
+        self.assertFalse(self.jobs)
+
+    def test_magnet_metadata(self):
+        self.feed = self.feed.replace(b"https://north.invalid/one.torrent", b"magnet:?xt=urn:btih:"+self.digest.encode())
+        result = self.make_request(title="Polar Day S01E03")
+        self.assertIn("/api/v2/torrents/saveMetadata", self.calls)
+        self.assertEqual(result["state"], "transferring")
+
+    def test_magnet_mismatch(self):
+        self.feed = self.feed.replace(b"https://north.invalid/one.torrent", b"magnet:?xt=urn:btih:"+b"0"*40)
+        result = self.make_request(title="Polar Day S01E03")
+        self.assertEqual(result["state"], "review")
+        self.assertFalse(self.jobs)
+
+    def test_retry_after_lost_response(self):
+        self.error = "/api/v2/torrents/start"
+        result = self.make_request(title="Polar Day S01E03")
+        self.assertEqual(result["state"], "review")
+        self.request("/api/retry_request", dict(id=result["id"]), status=409)
+        self.assertEqual(len(self.jobs), 1)
 
     def choose(self):
         row = self.request("/api/search", dict(query="Polar Day"))[0]
@@ -340,12 +394,9 @@ class Tests(unittest.TestCase):
         self.assertNotIn("/api/v2/torrents/start", self.calls)
 
     def test_untrusted(self):
-        p = self.app.prowl
-        for link in ["magnet:?xt=abc", "https://other.invalid/7/download", self.url+"/7/other"]:
-            self.assertFalse(p.release(7, "North", TITLE, 1, link, 0)["route"])
         self.request("/api/check", dict(id="unknown", url=self.url), status=409)
-        self.error = "/api/v1/search"
-        self.request("/api/search", dict(query="Polar Day"), status=502)
+        self.error = "feed"
+        self.request("/api/search", dict(query="Polar Day"), status=409)
         for change in [dict(files=[]), dict(attr=b"l"), dict(name=b"../x.mp4"), dict(pieces=b"x"),
                        dict(name=b"Polar.Day.S01E02.1080p.mp4"), dict(name=b"movie.exe.mp4"),
                        {"name.utf-8": b"another.mp4"}, {"meta version": 2}]:

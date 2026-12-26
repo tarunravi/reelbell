@@ -1,4 +1,6 @@
 """Single-household media service. Keep all state under DATA_DIR."""
+from concurrent.futures import ThreadPoolExecutor
+from itertools import zip_longest
 import functools
 import json
 import os
@@ -11,7 +13,10 @@ from pathlib import Path
 
 import media
 from manifest import manifest, words
-from services import Client, Hold, Prowlarr, Qbit, key, label, require
+from services import Hold, Qbit, key, label, require
+from sources import Sources
+from catalogs import ADAPTERS
+from requests_db import Requests, rank
 
 
 def now():
@@ -20,14 +25,17 @@ def now():
 
 def public(row):
     return {k: v for k, v in row.items() if k not in
-            {"path", "folder", "incoming", "route", "index", "cover", "name", "tag", "episodeKey"}}
+            {"path", "folder", "incoming", "route", "index", "cover", "name", "tag", "episodeKey", "art", "request"}}
 
 
 class Store:
     def __init__(self, directory):
         directory.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
-        self.db = sqlite3.connect(directory / "reelbell.sqlite", check_same_thread=False)
+        database = directory / "cuehouse.sqlite"
+        legacy = directory / "reelbell.sqlite"
+        self.db = sqlite3.connect(legacy if legacy.is_file() and not database.exists() else database,
+                                  check_same_thread=False)
         self.db.execute("CREATE TABLE IF NOT EXISTS records (bucket, id, value, PRIMARY KEY(bucket,id))")
 
     def all(self, bucket):
@@ -44,17 +52,15 @@ class Store:
                                 (bucket, ident, json.dumps(value)))
 
 
-class Reelbell:
+class Cuehouse:
     def __init__(self):
         self.data = Path(os.getenv("DATA_DIR", "./state")).resolve()
         self.root = Path(os.getenv("MEDIA_ROOT", "/media")).resolve()
         self.incoming = Path(os.getenv("INCOMING_ROOT", "/incoming")).resolve()
         self.save = os.getenv("QBIT_SAVE_PATH", "/downloads/downloads/reelbell").rstrip("/")
         self.store = Store(self.data)
-        self.prowl = Prowlarr()
+        self.sources = Sources(self.store, adapters=ADAPTERS)
         self.q = Qbit()
-        self.arr = {name: Client(name) for name in ["RADARR", "SONARR"]}
-        self.services = {}
         self.library = {}
         self.offers = {}
         self.tickets = {}
@@ -64,36 +70,17 @@ class Reelbell:
         self.token = secrets.token_urlsafe()
         self.scanned = None
 
-    def sync_arr(self, name):
-        client = self.arr[name]
-        route = "/api/v3/"
-        titles = client.call(route + ("movie" if name == "RADARR" else "series"), timeout=45)
-        catalog = {}
-        for t in titles:
-            folder = Path(t.get("path") or "").name
-            catalog[folder] = dict(title=label(t["title"]), year=str(t.get("year") or ""),
-                                   overview=str(t.get("overview") or "")[:600] if not re.search(
-                                       r"https?://|[/\\]|apikey", t.get("overview") or "", re.I) else "",
-                                   genres=[label(g) for g in t.get("genres", [])[:4]],
-                                   cover=[name, int(t["id"])], monitored=bool(t.get("monitored")),
-                                   available=bool(t.get("hasFile") or t.get("statistics", {}).get("episodeFileCount")))
-        self.store.put("catalog", name, catalog)
-        status = client.call(route + "system/status")
-        indexes = client.call(route + "indexer")
-        quality = client.call(route + "qualityprofile")
-        self.services[name] = dict(state="Connected", version=label(status["version"]),
-                                   count=len(titles), profiles=[label(i["name"]) for i in quality],
-                                   indexers=[dict(name=label(i["name"]), rss=bool(i.get("enableRss")),
-                                                  search=bool(i.get("enableInteractiveSearch"))) for i in indexes])
+        self.pool = ThreadPoolExecutor(max_workers=6)
+        self.requests = Requests(self)
+        self.source_lock = threading.RLock()
 
     def scan(self):
         rows = media.scan(self.root)
-        catalogs = self.store.all("catalog")
+        # Optional local snapshots preserve artwork and descriptions after a migration.
+        details = self.store.all("details")
         for entry in rows.values():
-            name = "RADARR" if entry["kind"] == "Movie" else "SONARR"
-            match = catalogs.get(name, {}).get(entry["folder"])
-            if match:
-                entry.update(match)
+            match = details.get(key((entry["kind"], entry["folder"])), {})
+            entry.update({k: match[k] for k in ("title", "year", "overview", "genres", "art") if k in match})
         for digest, j in self.store.all("jobs").items():
             if j["state"] == "Ready":
                 entry = self.staged(j)
@@ -132,6 +119,7 @@ class Reelbell:
         except Exception:
             j["state"] = "Held · media verification failed"
         self.store.put("jobs", digest, j)
+        self.requests.reconcile()
         self.refresh.set()
 
     def verify(self):
@@ -144,72 +132,115 @@ class Reelbell:
                         self.q.login()
                         rows = self.q.jobs()
                     for digest in pending:
-                        self.verify_one(digest, jobs[digest], rows)
+                        job = jobs[digest]
+                        matches = [r for r in rows if r["hash"] == digest and r["tags"] == job["tag"]]
+                        if not matches or matches[0].get("state") in ("error", "missingFiles"):
+                            job["state"] = "Held · check the missing job or files in qBittorrent"
+                            self.store.put("jobs", digest, job)
+                            self.requests.reconcile()
+                        else:
+                            self.verify_one(digest, job, rows)
             except Exception:
+                # Lost connectivity is not evidence that an existing job disappeared.
                 pass
             time.sleep(30)
 
-    def poll(self, idx, source, prev, disabled_until=0):
-        if disabled_until > now():
-            if prev.get("pausedUntil") != disabled_until:
-                self.store.put("feeds", str(idx), dict(prev, source=source, due=disabled_until,
-                                                        pausedUntil=disabled_until))
-            return
-        if prev.get("pausedUntil"):
-            if prev["pausedUntil"] > now():
-                return
-            prev.pop("pausedUntil")
-            prev.update(due=0, failures=0)
-        if prev["due"] is None or prev["due"] > now():
+    def poll(self, source, prev):
+        ident = source["id"]
+        if prev.get("due", 0) > now():
             return
         try:
-            items = self.prowl.feed(idx, source)
-            prev = dict(rows=items, failures=0, last=now(), due=now() + 900)
-        except Exception:
-            n = prev["failures"] + 1
-            prev.update(failures=n, due=now() + 60 * 2**(n-1) if n < 4 else None)
-        self.store.put("feeds", str(idx), dict(prev, source=source))
+            revision = self.sources.get(ident)["revision"]
+        except Hold:
+            return
+        try:
+            items = self.sources.feed(ident)
+            current = dict(rows=items, failures=0, last=now(), due=now() + 900, error="")
+        except Exception as exc:
+            n = prev.get("failures", 0) + 1
+            reason = str(exc) if isinstance(exc, Hold) else "Unexpected feed format. Test the source URL."
+            current = dict(prev, failures=n, due=now() + 60 * 2**min(6, n - 1), error=reason)
+        with self.source_lock:
+            active = self.store.all("sources").get(ident)
+            if active and active["enabled"] and revision == active["revision"]:
+                self.store.put("snapshots", ident, dict(current, source=source["name"]))
 
     def feeds(self):
         while True:
-            try:
-                if self.prowl.base:
-                    sources = self.prowl.sources()
-                    self.services["PROWLARR"] = dict(state="Connected", count=len(sources))
-                    holds = self.prowl.cooldowns()
-                    old = self.store.all("feeds")
-                    for i in old.keys() - set(map(str, sources)):
-                        self.store.put("feeds", i, None)
-                    for idx, source in sources.items():
-                        prev = old.get(str(idx), dict(rows=[], failures=0, last=None, due=0))
-                        self.poll(idx, source, prev, holds.get(idx, 0))
-            except Exception:
-                self.services["PROWLARR"] = dict(state="Unavailable")
-            self.wake.wait(60)
             self.wake.clear()
+            try:
+                cache = self.store.all("snapshots")
+                jobs = [self.pool.submit(self.poll, src, cache.get(src["id"], dict(rows=[], last=None)))
+                        for src in self.sources.list() if src["enabled"]]
+                for job in jobs:
+                    job.result()
+            except Exception:
+                pass
+            self.wake.wait(30)
 
     def run(self):
-        for target in [self.feeds, self.verify, self.sync]:
+        self.scan()
+        for target in [self.feeds, self.verify, self.sync, self.requests.run]:
             threading.Thread(target=target, daemon=True).start()
 
     def sync(self):
-        due = 0
         while True:
-            try:
-                self.scan()
-                if now() >= due:
-                    for name, client in self.arr.items():
-                        if client.base:
-                            try:
-                                self.sync_arr(name)
-                            except Exception:
-                                self.services[name] = dict(state="Unavailable")
-                    self.scan()
-                    due = now() + 900
-            except Exception:
-                self.scanned = None
             self.refresh.wait(120)
             self.refresh.clear()
+            try:
+                self.scan()
+                self.requests.reconcile()
+            except Exception:
+                self.scanned = None
+
+    def recent(self):
+        active = {s["id"] for s in self.sources.list() if s["enabled"]}
+        feeds = [f["rows"] for i, f in self.store.all("snapshots").items() if i in active]
+        return [row for batch in zip_longest(*feeds) for row in batch if row]
+
+    def search(self, query):
+        require(isinstance(query, str) and 2 <= len(query.strip()) <= 160 and label(query) == query
+                and words(query), "Enter a title with 2 to 160 characters.")
+        enabled = [s["id"] for s in self.sources.list() if s["enabled"]]
+        require(enabled, "No enabled sources. Add a direct feed in Sources.")
+        terms = words(query).split()
+        results = {r["id"]: r for r in self.recent() if all(t in words(r["title"]) for t in terms)}
+        cache = self.store.all("snapshots")
+        jobs = []
+        good = 0
+        for ident in enabled:
+            source = self.sources.get(ident)
+            cached = cache.get(ident, {})
+            if source["kind"] in ("rss", "atom") and "{query}" not in source["url"] and cached.get("last"):
+                good += 1
+            else:
+                jobs.append(self.pool.submit(self.sources.search, ident, query.strip()))
+        for job in jobs:
+            try:
+                rows = job.result()
+                good += 1
+                results.update((r["id"], r) for r in rows if all(t in words(r["title"]) for t in terms))
+            except Exception:
+                continue
+        require(good or results, "No sources responded. Check Sources for errors and retry.")
+        return sorted(results.values(), key=rank)[:500]
+
+    def source_action(self, route, ident, body):
+        if route == "source_test":
+            return self.sources.test(ident)
+        with self.source_lock:
+            if route == "source_add":
+                result = self.sources.add(body)
+            elif route == "source_edit":
+                result = self.sources.edit(ident, body)
+            elif route == "source_remove":
+                result = self.sources.remove(ident)
+            else:
+                raise Hold("Unknown source action.")
+            if route != "source_add":
+                self.store.put("snapshots", ident, None)
+            self.wake.set()
+            return result
 
     def remember(self, rows):
         with self.lock:
@@ -218,11 +249,11 @@ class Reelbell:
                 self.offers[r["id"]] = (now() + 1200, r)
             while len(self.offers) > 3000:
                 self.offers.pop(next(iter(self.offers)))
-        return [dict(public(r), checkable=bool(r["route"] and r["size"] > 0)) for r in rows]
+        return [dict(public(r), checkable=bool(r["route"])) for r in rows]
 
     def home(self):
-        feeds = self.store.all("feeds")
-        recent = self.remember([r for f in feeds.values() for r in f["rows"]])
+        feeds = self.store.all("snapshots")
+        recent = self.remember(self.recent()[:600])
         follows = self.store.all("follow")
         for row in recent:
             title = words(row["title"])
@@ -232,9 +263,9 @@ class Reelbell:
                     row["following"] = True
         return dict(token=self.token, scanned=self.scanned, library=[public(e) for e in self.library.values()],
                     history=self.store.all("history"), saved=self.store.all("saved"), follows=follows, recent=recent,
-                    feeds={i: {k: v for k, v in f.items() if k != "rows"} for i, f in feeds.items()},
-                    services={name: self.services.get(name, dict(state="Connecting" if c.base else "Not configured"))
-                              for name, c in {**self.arr, "PROWLARR": self.prowl}.items()},
+                    feeds={i: dict({k: v for k, v in f.items() if k != "rows"}, count=len(f["rows"]))
+                           for i, f in feeds.items()},
+                    sources=self.sources.list(), requests=self.requests.list(),
                     managed=[public(j) for j in self.store.all("jobs").values()])
 
     def queue(self):
@@ -246,12 +277,18 @@ class Reelbell:
                         size=int(j["size"]), speed=int(j["dlspeed"]), progress=float(j["progress"]))
                         for j in self.q.jobs()])
 
-    def preflight(self, ident):
-        expires, r = self.offers.get(ident, (0, {}))
-        require(expires > now(), "Selection expired · search again")
-        require(r["route"] and r["index"] in self.prowl.sources(), "Missing complete metadata")
-        data = self.prowl.call(r["route"], raw=True, timeout=40)
+    def lookup(self, ident):
+        expires, row = self.offers.get(ident, (0, None))
+        require(expires > now(), "Selection expired. Search again.")
+        return row
+
+    def preflight(self, r):
+        self.sources.validate(r)
+        magnet = r["route"].startswith("magnet:")
+        data = self.q.metadata(r["route"]) if magnet else self.sources.fetch(r)
         digest, name, size = manifest(data, r)
+        if magnet:
+            require(digest == r["route"].split(":")[-1], "The metadata does not match the selected release.")
         with self.lock:
             self.tickets = {k: v for k, v in self.tickets.items() if v[0] > now()}
             require(len(self.tickets) < 10, "Too many pending checks")
@@ -260,12 +297,12 @@ class Reelbell:
         return dict(ticket=ticket, title=r["title"], source=r["source"], size=size,
                     format=name.rsplit(".", 1)[1].upper())
 
-    def confirm(self, ticket):
+    def confirm(self, ticket, request_id=None):
         with self.lock:
             choice = self.tickets.pop(ticket, None)
         require(choice and choice[0] > now(), "Approval expired · check again")
         _, r, data, digest, name, size = choice
-        require(r["index"] in self.prowl.sources(), "Source unavailable")
+        self.sources.validate(r)
         with self.q.lock:
             self.q.login()
             self.q.check_version()
@@ -278,11 +315,11 @@ class Reelbell:
             require(digest not in jobs and all(
                 digest not in (j["hash"], j.get("infohash_v1")) for j in self.q.jobs()),
                 "Already submitted · check the queue")
-            tag = "reelbell-" + secrets.token_hex(16)
+            tag = "cuehouse-" + secrets.token_hex(16)
             folder = self.save + "/" + tag
             require(self.incoming.is_dir() and not os.path.lexists(self.incoming / tag),
                     "Staging mount unavailable")
-            j = dict(title=r["title"], name=name, size=size, tag=tag, created=now(),
+            j = dict(title=r["title"], request=request_id, name=name, size=size, tag=tag, created=now(),
                      state="Needs review · check client", episodeKey=identity if episode else "")
             self.store.put("jobs", digest, j)
             try:
@@ -298,11 +335,15 @@ class Reelbell:
     def action(self, route, body):
         ident = str(body.get("id", ""))
         if route == "search":
-            query = str(body["query"]).strip()
-            require(2 <= len(query) <= 120 and label(query) == query, "Enter a title")
-            return self.remember(self.prowl.search(query))
+            return self.remember(self.search(body.get("query")))
+        if route.startswith("source_"):
+            return self.source_action(route, ident, body)
+        if route == "request":
+            return self.requests.create(body)
+        if route in ("cancel_request", "retry_request"):
+            return self.requests.change(ident, route == "cancel_request")
         if route == "check":
-            return self.preflight(ident)
+            return self.preflight(self.lookup(ident))
         if route == "confirm":
             return self.confirm(body["ticket"])
         if route == "progress":
@@ -322,9 +363,10 @@ class Reelbell:
         elif route == "unfollow":
             self.store.put("follow", ident, None)
         elif route == "retry":
-            feed = self.store.all("feeds")[ident]
-            require(feed.get("pausedUntil", 0) <= now(), "Waiting for Prowlarr to resume this source")
-            self.store.put("feeds", ident, dict(feed, due=0, failures=0))
+            require(self.sources.get(ident)["enabled"], "Enable this source before retrying.")
+            feed = self.store.all("snapshots").get(ident)
+            if feed:
+                self.store.put("snapshots", ident, dict(feed, due=0, failures=0))
             self.wake.set()
         elif route == "scan":
             self.refresh.set()
@@ -338,7 +380,7 @@ class Reelbell:
 
     def picture(self, entry, wide):
         variant = "fanart" if wide else "poster"
-        cover = entry.get("cover")
+        cover = entry.get("art")
         cache = self.data / (key((cover or entry["id"], variant)) + ".jpg")
         if "incoming" in entry:
             with media.opened(entry):
@@ -354,15 +396,7 @@ class Reelbell:
                     image = local.read_bytes()
                     if image.startswith(b"\xff\xd8"):
                         return image
-            if cover:
-                try:
-                    path = f"/api/v3/mediacover/{cover[1]}/{variant}.jpg"
-                    image = self.arr[cover[0]].call(path, raw=True, timeout=5)
-                    require(image.startswith((b"\xff\xd8", b"\x89PNG", b"RIFF")))
-                except Exception:
-                    return media.still(entry, wide)
-            else:
-                image = media.still(entry, wide)
+            image = media.still(entry, wide)
             tmp = cache.with_suffix("." + secrets.token_hex(8))
             tmp.write_bytes(image)
             tmp.replace(cache)
