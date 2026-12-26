@@ -191,6 +191,8 @@ def _choices(data):
                      r"setup required|configuration required|please configure|configure (?:this|the) add-?on)\b", text):
             continue
         resolutions = {QUALITY_NAMES.get(q, q) for q in RESOLUTION.findall(text)}
+        if re.search(r"\b360p\b", text):
+            resolutions.add("360p")
         quality = next(iter(resolutions)) if len(resolutions) == 1 else ""
         tags = []
         if re.search(r"\b(?:sub(?:bed|s|titles?)?|legendad[oa]s?)\b", text):

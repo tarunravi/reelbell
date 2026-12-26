@@ -162,6 +162,25 @@ class TestStreamChoices(unittest.TestCase):
             self.assertTrue(result["rows"][0]["error"])
             self.assertFalse(result["rows"][0]["ok"])
 
+    def test_unfinished_media_data_box_does_not_pass_as_a_movie(self):
+        self.add("North Star S02E03")
+        prefix = SAMPLE[:20] + (8).to_bytes(4, "big") + b"free"
+        unbounded = bytes(4) + b"mdat"
+        missing = prefix + unbounded
+        @contextmanager
+        def video(*args, **kwargs):
+            yield dict(span="bytes 0-4095/9000", size=4096), io.BytesIO(missing.ljust(4096, bytes(1)))
+        with patch("stream_client.channel", video):
+            row, = self.choices.find(SERIES)["rows"]
+            self.assertFalse(row["ok"])
+            self.assertIn("metadata", row["error"])
+        # Normal files may place moov before or after the initial media data.
+        self.assertFalse(choices._missing_movie_box(prefix + (8).to_bytes(4, "big") + b"moov" + unbounded, 9000))
+        self.assertFalse(choices._missing_movie_box(prefix + (5000).to_bytes(4, "big") + b"mdat", 9000))
+        extended = prefix + (1).to_bytes(4, "big") + b"mdat"
+        self.assertFalse(choices._missing_movie_box(extended + (5000).to_bytes(8, "big"), 9000))
+        self.assertTrue(choices._missing_movie_box(extended + (9000 - len(prefix)).to_bytes(8, "big"), 9000))
+
     def test_reader_round_trip(self):
         self.add("North Star S02E03")
         path = str(self.root / "vpn.sock")

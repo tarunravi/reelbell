@@ -78,6 +78,34 @@ def _status(error="", ms=None):
     return dict(ok=not error, error=error, ms=ms, checked=int(time.time()))
 
 
+def _missing_movie_box(sample, total):
+    """Reject a media-data box that leaves no room for the required movie metadata.
+
+    Only inspect complete top-level headers in the opening range. An mdat size
+    of zero extends to EOF. That is valid only if moov came first.
+    """
+    pos = int.from_bytes(sample[:4], "big")
+    while pos + 8 <= len(sample):
+        kind = sample[pos + 4:pos + 8]
+        if kind == b"moov":
+            return False
+        size = int.from_bytes(sample[pos:pos + 4], "big")
+        if size == 1:
+            if pos + 16 > len(sample):
+                break
+            size = int.from_bytes(sample[pos + 8:pos + 16], "big")
+            if size < 16:
+                return True
+        if kind == b"mdat" and (size == 0 or pos + size + 8 > total):
+            return True
+        if size == 0:
+            break
+        if size < 8 or pos + size > total:
+            return True
+        pos += size
+    return False
+
+
 def _probe(streams, ident):
     try:
         address = streams.resolve(ident)
@@ -103,6 +131,8 @@ def _probe(streams, ident):
             return _status("The source stopped before the MP4 header arrived.")
         if sample[4:8] != b"ftyp" or not 16 <= int.from_bytes(sample[:4], "big") <= size:
             return _status("The response has no recognizable MP4 header.")
+        if _missing_movie_box(sample, int(span[2])):
+            return _status("The MP4 has no room for playback metadata. Choose a different source.")
         return _status(ms=max(1, round((time.monotonic() - started) * 1000)))
     except (OSError, ValueError, TypeError, Hold):
         return _status("Check the VPN and make sure the source supports MP4 byte ranges.")

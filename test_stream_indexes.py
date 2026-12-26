@@ -183,10 +183,11 @@ class IndexTests(unittest.TestCase):
             dict(url=BASE + "other", behaviorHints=hints),
             dict(url=BASE + "header.mp4", behaviorHints=dict(hints, proxyHeaders={})),
             dict(url=BASE + "fake.mp4", behaviorHints=hints, mimeType="text/html"),
-            dict(url=URL, behaviorHints=hints)]))
+            dict(url=URL, name="360p", behaviorHints=hints)]))
         row, = self.streams.index_items(SERIES)
         self.assertEqual(self.streams.resolve(row["id"]), URL)
         self.assertNotIn("filename", row)
+        self.assertEqual(row["quality"], "360p")
 
     def test_ignore_non_media_and_special_requests(self):
         self.streams.add(SOURCE)
