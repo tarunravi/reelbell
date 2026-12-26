@@ -97,6 +97,11 @@ class Reelbell:
         for digest, j in self.store.all("jobs").items():
             if j["state"] == "Ready":
                 entry = self.staged(j)
+                if entry["episode"]:
+                    names = {e["title"] for e in rows.values() if e["kind"] == "Series"
+                             and words(e["title"]) == words(entry["title"])}
+                    if len(names) == 1:
+                        entry["title"] = names.pop()
                 try:
                     with media.opened(entry):
                         rows[entry["id"]] = entry
@@ -106,15 +111,18 @@ class Reelbell:
         self.scanned = now()
 
     def staged(self, j):
-        ep = media.EP.search(j["title"].replace(".", " "))
+        display = j["title"].replace(".", " ").replace("_", " ")
+        ep = media.EP.search(display)
+        series = display[:ep.start()].strip(" -") if ep else ""
         path = self.incoming / j["tag"] / j["name"]
-        return dict(id=key(j["tag"]), path=path, title=j["title"],
+        return dict(id=key(j["tag"]), path=path, title=series or j["title"],
                     episode=ep[0].upper() if ep else "", kind="Series" if ep else "Movie",
                     year="", mtime=j["created"], incoming=j["incoming"], size=j["size"])
 
     def verify_one(self, digest, j, rows):
         matches = [r for r in rows if r["hash"] == digest and r["tags"] == j["tag"]]
-        if len(matches) != 1 or matches[0]["progress"] != 1:
+        if (len(matches) != 1 or matches[0]["progress"] != 1
+                or matches[0].get("state") in {"moving", "checkingDL", "checkingUP", "checkingResumeData"}):
             return
         try:
             path = self.incoming / j["tag"] / j["name"]

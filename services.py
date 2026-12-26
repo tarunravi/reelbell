@@ -118,9 +118,14 @@ class Prowlarr(Client):
         for item in channel.findall("item")[:100]:
             attrs = {a.get("name"): a.get("value") for a in item.findall("{*}attr")}
             enc = item.find("enclosure")
-            link = enc.get("url") if enc is not None else item.findtext("link")
-            rows.append(self.release(idx, source, item.findtext("title"),
-                                     item.findtext("size") or attrs.get("size"), link, attrs.get("seeders")))
+            enclosure = enc.attrib if enc is not None else {}
+            link = enclosure.get("url") or item.findtext("link")
+            size = item.findtext("size") or attrs.get("size") or enclosure.get("length")
+            try:
+                rows.append(self.release(idx, source, item.findtext("title"), size, link, attrs.get("seeders")))
+            except (TypeError, ValueError):
+                # A malformed item must not suspend an otherwise usable feed.
+                continue
         return rows
 
 

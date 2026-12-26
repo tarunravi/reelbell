@@ -225,6 +225,16 @@ class Tests(unittest.TestCase):
         self.assertEqual(home["services"]["RADARR"]["profiles"], ["HD"])
         self.assertEqual(self.request("/api/catalog")["RADARR"][0]["title"], "Solstice")
 
+    def test_enclosure_and_bad_item(self):
+        body = (f'<rss><channel><item><title>Invalid</title><size>?</size></item>'
+                f'<item><title>{TITLE}</title><link>{self.url}/7/download?link=abc</link>'
+                f'<enclosure length="{self.size}"/></item></channel></rss>').encode()
+        with patch.object(self.app.prowl, "call", return_value=body):
+            rows = self.app.prowl.feed(7, "North")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["size"], self.size)
+        self.assertEqual(rows[0]["route"], "/7/download?link=abc")
+
     def test_feed(self):
         self.app.poll(7, "North", dict(due=0))
         self.request("/api/follow", dict(title="Polar Day", season=1, after=2))
@@ -257,12 +267,18 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.request("/api/queue")["rows"][0]["title"], TITLE)
         job = self.app.store.all("jobs")[self.digest]
         folder = self.app.incoming / job["tag"]
+        self.jobs[0].update(progress=1, state="moving")
+        self.app.verify_one(self.digest, job, self.jobs)
+        self.assertEqual(self.app.store.all("jobs")[self.digest]["state"], "Transferring")
         folder.mkdir()
         (folder / NAME).write_bytes(self.clip.read_bytes())
-        self.jobs[0]["progress"] = 1
+        self.jobs[0]["state"] = "stoppedUP"
         self.app.verify_one(self.digest, job, self.jobs)
         self.app.scan()
         self.assertEqual(len(self.app.library), 3)
+        series = [e for e in self.app.library.values() if e["kind"] == "Series"]
+        self.assertEqual({e["title"] for e in series}, {"Polar Day"})
+        self.assertEqual({e["episode"] for e in series}, {"S01E01", "S01E03"})
         (folder / "extra").touch()
         self.app.scan()
         self.assertEqual(len(self.app.library), 2)
