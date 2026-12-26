@@ -53,7 +53,8 @@ class Handler(BaseHTTPRequestHandler):
         self.sent = True
         self.send_response(status)
         self.send_header("Content-Type", mime)
-        self.send_header("Cache-Control", "private, max-age=86400" if mime.startswith("image/") else "no-store")
+        artwork = self.path.startswith("/image/") and mime.startswith("image/")
+        self.send_header("Cache-Control", "private, max-age=86400" if artwork else "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
@@ -111,7 +112,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send([{"id": row["id"], "title": row["title"], "kind": row["kind"],
                                    "year": row["year"], "episode": row["episode"]}
                                   for row in app.library.values()])
-            match = re.fullmatch(r"/(api/probe|image|play|stream)/([0-9a-f]{32})", path)
+            match = re.fullmatch(r"/(api/probe|image|frame|play|stream)/([0-9a-f]{32})", path)
             if not match or match[2] not in app.library:
                 return self.send({}, status=404)
             entry = app.library[match[2]]
@@ -119,6 +120,18 @@ class Handler(BaseHTTPRequestHandler):
                 img = app.picture(entry, u.query == "wide")
                 return self.send(img, "image/png" if img.startswith(b"\x89") else
                                  "image/webp" if img.startswith(b"RIFF") else "image/jpeg")
+            if match[1] == "frame":
+                require(re.fullmatch(r"at=[0-9]{1,6}", u.query), "Invalid time")
+                at = int(u.query[3:])
+                # Stale hover requests should never queue behind a seek or occupy a playback slot.
+                require(media.PREVIEW.acquire(False), "Preview busy")
+                try:
+                    info = app.probe(match[2], entry["mtime"], entry["size"])
+                    require(at < info["duration"], "Invalid time")
+                    frame = media.frame(entry, at)
+                finally:
+                    media.PREVIEW.release()
+                return self.send(frame, "image/jpeg")
             info = app.probe(match[2], entry["mtime"], entry["size"])
             if match[1] == "api/probe":
                 return self.send(info)

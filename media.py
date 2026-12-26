@@ -10,6 +10,7 @@ from services import key, label, require
 
 SLOTS = threading.BoundedSemaphore(2)
 ART = threading.BoundedSemaphore(2)
+PREVIEW = threading.Lock()
 EP = re.compile(r"\bS(\d{1,3})E(\d{1,4})\b", re.I)
 
 
@@ -117,6 +118,16 @@ def stream(f, start, copy):
                             "frag_keyframe+empty_moov+default_base_moof", "-frag_duration",
                             "2000000", "-f", "mp4", "pipe:1"], pass_fds=(f.fileno(),),
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+
+def frame(entry, at):
+    with opened(entry) as f:
+        data = run(f, ["ffmpeg", "-nostdin", *source(f, at), "-map", "0:V:0", "-frames:v", "1",
+                       "-filter_threads", "1", "-vf",
+                       "scale=256:144:force_original_aspect_ratio=decrease:force_divisible_by=2",
+                       "-pix_fmt", "yuvj420p", "-threads", "1", "-f", "image2pipe", "-c:v", "mjpeg", "-"], 4)
+        require(data, "Preview unavailable")
+        return data
 
 
 def still(entry, wide):

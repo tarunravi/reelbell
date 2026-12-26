@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
+import media
 from manifest import manifest
 from cuehouse import Cuehouse
 from server import Server
@@ -157,6 +158,9 @@ class Tests(unittest.TestCase):
         payload = response.read()
         conn.close()
         self.assertEqual(response.status, status, payload[:300])
+        if path.startswith("/frame/") and status == 200:
+            self.assertEqual(response.getheader("Content-Type"), "image/jpeg")
+            self.assertEqual(response.getheader("Cache-Control"), "no-store")
         if response.getheader("Content-Type") == "application/json":
             for private in [b"private-value", b"/private", str(self.root).encode(), b"download?", b"save_path"]:
                 self.assertNotIn(private, payload)
@@ -205,6 +209,34 @@ class Tests(unittest.TestCase):
         self.assertEqual(other.home()["history"][tv]["position"], 1)
         other.store.db.close()
 
+    def test_timeline_frames(self):
+        for ident in self.app.library:
+            path = "/frame/" + ident
+            first = self.request(path + "?at=0")
+            later = self.request(path + "?at=1")
+            self.assertTrue(first.startswith(b"\xff\xd8") and later.startswith(b"\xff\xd8"))
+            self.assertNotEqual(first, later)
+            size = subprocess.check_output(["ffprobe", "-v", "error", "-show_entries",
+                                            "stream=width,height", "-of", "csv=p=0", "-"], input=later)
+            self.assertEqual(size.strip(), b"256,144")
+        self.assertFalse(list(self.app.data.glob("*.jpg")))
+        self.assertFalse(self.app.home()["history"])
+        self.assertFalse(self.calls)
+
+    def test_timeline_guards(self):
+        path = "/frame/" + self.movie
+        with patch("media.frame") as extract:
+            self.request("/frame/" + "0" * 32 + "?at=0", status=404)
+            self.request(path + "?at=0", status=403, **{"Sec-Fetch-Site": "cross-site"})
+            for query in ["", "at=-1", "at=1.5", "at=1&at=0", "at=2", "at=99999999999"]:
+                self.request(path + "?" + query, status=409)
+            with media.PREVIEW:
+                self.request(path + "?at=0", status=409)
+            extract.assert_not_called()
+            extract.side_effect = subprocess.TimeoutExpired("private-value", 4)
+            self.request(path + "?at=0", status=502)
+        self.assertTrue(self.request(path + "?at=0").startswith(b"\xff\xd8"))
+
     def test_hevc(self):
         filename = self.root / "movies/Conversion.mkv"
         self.addCleanup(filename.unlink, missing_ok=True)
@@ -214,6 +246,7 @@ class Tests(unittest.TestCase):
         self.app.scan()
         ident = next(i for i, e in self.app.library.items() if e["path"] == filename)
         self.assertFalse(self.request("/api/probe/"+ident)["copy"])
+        self.assertTrue(self.request("/frame/"+ident+"?at=1").startswith(b"\xff\xd8"))
         output = self.request("/stream/"+ident)
         self.assertIn(b"avc1", output)
         subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", "-", "-f", "null", "-"],
@@ -353,7 +386,10 @@ class Tests(unittest.TestCase):
         series = [e for e in self.app.library.values() if e["kind"] == "Series"]
         self.assertEqual({e["title"] for e in series}, {"Polar Day"})
         self.assertEqual({e["episode"] for e in series}, {"S01E01", "S01E03"})
+        incoming = next(e["id"] for e in series if e["episode"] == "S01E03")
+        self.request("/frame/" + incoming + "?at=0")
         (folder / "extra").touch()
+        self.request("/frame/" + incoming + "?at=0", status=409)
         self.app.scan()
         self.assertEqual(len(self.app.library), 2)
 

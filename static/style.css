@@ -69,10 +69,6 @@ dialog .inside{padding:24px}
 dialog h1{font-size:clamp(30px,4vw,52px)}
 .close{position:absolute;right:10px;top:10px;border-radius:100%;background:#101315df;padding:0;width:44px;font-size:24px;z-index:1}
 .banner{display:block;width:100%;aspect-ratio:2.35;object-fit:cover}
-dialog.player{width:min(1180px,97vw);background:black}
-video{width:100%;max-height:70dvh;display:block}
-.player .inside{padding:12px 18px}
-.player input{width:100%;padding:0}
 #notice{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--paper);color:var(--ink);padding:13px 20px;border-radius:10px;width:max-content;max-width:95vw;z-index:4}
 [hidden]{display:none!important}
 @media(max-width:800px){

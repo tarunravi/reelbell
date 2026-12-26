@@ -19,6 +19,14 @@ ssh -N -L 127.0.0.1:19248:127.0.0.1:19248 your-server
 
 **Keep this service private.** Anyone who can access the port can read the library, change sources or request downloads. Host, Origin and CSRF checks are browser safeguards. There is no user login. Never publish the port on a shared network or via public ingress. Run one replica. Stop it before backing up the entire private data directory. This includes SQLite state, feed URLs and secrets, cached metadata, viewing activity, requests and posters.
 
+## Watch
+
+Select **Play** or **Resume** to open the full-window player. Move the pointer or tap to reveal the controls. Hover or drag along the timeline to preview a local frame, then release to seek. The original frame fits the screen by default. **Playback settings** lets you crop to fill, adjust speed or switch to compatibility mode. The next numbered episode appears when it is in the same season and library. It only starts when selected.
+
+- **Space** or **K** toggles playback. **J** and **L** skip ten seconds backward and forward.
+- **M** toggles sound. **F** or a double-click on the picture toggles fullscreen where supported. **Esc** backs out of settings, fullscreen or the player.
+- Playback progress is shared across devices. The preview worker reads one frame at a time from the local file and stores no thumbnails. If it is busy, the time remains visible. Seeking in a fragmented stream uses CPU encoding for an accurate start.
+
 ## Find and request
 
 1. Add your own public HTTPS RSS, Atom or Torznab feeds in **Sources**. Use Test, Refresh, Pause or Replace feed to fix an error. No sources are bundled. Secrets stay on the server after setup. Standard HTTPS on port 443 is required. Cross-site downloads, redirect chains, private addresses and invalid certificates are rejected. A failed poll keeps the last good snapshot and backs off from one minute to about an hour. Successful checks repeat every 15 minutes.

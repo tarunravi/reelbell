@@ -1,6 +1,6 @@
 'use strict'
 const $ = s => document.querySelector(s)
-const main = $('main'), modal = $('dialog')
+const main = $('main'), modal = $('dialog'), theater = $('#theater')
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 const bytes = n => !n ? '—' : n >= 1073741824 ? (n/1073741824).toFixed(2)+' GB' : (n/1048576).toFixed(1)+' MB'
 const time = n => [Math.floor(n/3600), Math.floor(n/60)%60, Math.floor(n)%60].map(i=>String(i).padStart(2,'0')).join(':')
@@ -10,7 +10,7 @@ const button = (text,action,id='',cls='') => `<button class="${cls}" data-action
 const section = (name,body,link='') => `<section><div class="heading"><h2>${esc(name)}</h2>${link}</div>${body}</section>`
 const line = (title,subtitle,action='') => `<div class="line"><div><strong>${esc(title)}</strong><p>${esc(subtitle)}</p></div>${action}</div>`
 const page = () => location.hash==='#services' ? 'sources' : location.hash.slice(1) || 'home'
-let state, items=[], session, view=0, noticeTimer, filter='All', sort='Recent'
+let state, items=[], view=0, noticeTimer, filter='All', sort='Recent'
 async function api(route,data) {
   const res=await fetch('/api/'+route,data ? {method:'POST',headers:{'Content-Type':'application/json','X-Cuehouse':state.token},body:JSON.stringify(data),keepalive:route==='progress'} : {})
   const result=await res.json().catch(()=>{throw Error('Cuehouse is unavailable. Check your connection and try again.')})
@@ -23,8 +23,7 @@ function notify(message) {
   box.textContent=message; box.hidden=false
   clearTimeout(noticeTimer); noticeTimer=setTimeout(()=>box.hidden=true,4800)
 }
-function show(html,player=false){
-  modal.className=player?'player':''
+function show(html){
   modal.innerHTML=button('×','close','','close')+'<div id="content">'+html+'</div><p role="alert" class="message"></p>'
   $('.close').ariaLabel='Close'
   if(!modal.open) modal.showModal()
@@ -316,14 +315,14 @@ async function refresh(){
   if(!state.scanned&&page()==='home') setTimeout(()=>{if(current===view)refresh().catch(fail)},2000)
 }
 function fail(e){notify(e.message||'Please try again')}
-window.onhashchange=()=>{modal.close();scrollTo(0,0);refresh().catch(fail)}
+window.onhashchange=()=>{theater.close();modal.close();scrollTo(0,0);refresh().catch(fail)}
 window.addEventListener('keydown',event=>{
-  if(event.key!=='/'||event.altKey||event.ctrlKey||event.metaKey||modal.open||event.target.matches('input,select,textarea'))return
+  if(event.key!=='/'||event.altKey||event.ctrlKey||event.metaKey||modal.open||theater.open||event.target.matches('input,select,textarea'))return
   event.preventDefault()
   if($('#find'))$('#find input').focus()
   else location.hash='search'
 })
-setInterval(()=>{if(!document.hidden&&!modal.open&&page()==='queue'&&!main.querySelector('button:disabled'))refresh().catch(fail)},15000)
+setInterval(()=>{if(!document.hidden&&!modal.open&&!theater.open&&page()==='queue'&&!main.querySelector('button:disabled'))refresh().catch(fail)},15000)
 document.onsubmit=async ev=>{
   ev.preventDefault()
   const form=ev.target
@@ -370,56 +369,7 @@ document.onsubmit=async ev=>{
     }else if(form.id!=='find')fail(e)
   }finally{submit.disabled=false;submit.textContent=original}
 }
-function save(done=false){
-  if(!session) return
-  const {e,video,offset,duration}=session
-  const position=Math.min(duration,offset+video.currentTime)
-  if(!position&&!done)return
-  const record={position,duration,done,updated:Date.now()/1000}
-  state.history[e.id]=record
-  api('progress',{id:e.id,...record}).catch(fail)
-}
-function play(e,info,start=0,encode=false){
-  const direct=info.direct&&!encode
-  const duration=info.duration
-  show(`<video controls playsinline></video><div class="inside">
-    <strong>${esc(e.title+' '+e.episode)}</strong><p>${direct?'Direct play':info.copy&&!encode?'Remux · AAC audio':'Compatible stream'} · <span id="elapsed">${time(start)}</span> / ${time(duration)}</p>
-    <input aria-label="Seek" type="range" min="0" max="${Math.max(0,duration-.15)}" step=".1" value="${start}">
-    ${encode?'':button('Try compatibility mode','encode',e.id)}</div>`,true)
-  const video=$('video'), seek=$('.player input')
-  let last=Date.now()
-  session={e,video,offset:direct?0:start,duration,info}
-  video.onerror=()=>notify('Playback failed. Try compatibility mode or check the source.')
-  video.onended=()=>save(true)
-  video.onpause=()=>{if(!video.ended)save()}
-  video.ontimeupdate=()=>{
-    if(session?.video!==video)return
-    const position=video.currentTime+session.offset
-    $('#elapsed').textContent=time(position)
-    if(!seek.matches(':active')) seek.value=position
-    if(Date.now()-last>10000&&!video.ended){last=Date.now();save()}
-  }
-  seek.onchange=()=>{
-    if(direct)video.currentTime=Number(seek.value)
-    else {const pos=Number(seek.value);stop();play(e,info,pos,encode)}
-  }
-  video.src=direct?'/play/'+e.id:'/stream/'+e.id+'?start='+start+(encode?'&encode=1':'')
-  if(direct&&start)video.onloadedmetadata=()=>video.currentTime=start
-  video.play().catch(()=>{})
-}
-function stop(){
-  if(!session)return
-  const v=session.video
-  if(!v.ended)save()
-  session=null
-  v.onpause=v.onerror=v.onended=v.ontimeupdate=null
-  v.pause();v.removeAttribute('src');v.load()
-}
-modal.onclose=()=>{
-  if(session){stop(); if(page()!=='search')refresh().catch(fail)}
-  modal.innerHTML=''
-}
-window.addEventListener('pagehide',()=>{if(session&&!session.video.ended)save()})
+modal.onclose=()=>{if(!modal.open)modal.innerHTML=''}
 document.onclick=async ev=>{
   const b=ev.target.closest('[data-action]')
   if(!b)return
@@ -432,13 +382,8 @@ document.onclick=async ev=>{
       case 'sort': sort=sort==='Title'?'Recent':'Title';main.innerHTML=library();break
       case 'detail': detail(e);break
       case 'play': case 'restart': {
-        const info=await api('probe/'+id)
-        if(b.isConnected)play(e,info,action==='restart'?0:resume(e))
+        openPlayer(e,action==='restart'?0:resume(e))
         break
-      }
-      case 'encode': {
-        const {info,offset,video}=session, position=video.currentTime+offset
-        stop();play(e,info,position,true);break
       }
       case 'save': {
         const saved=!state.saved[id]
