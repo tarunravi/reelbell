@@ -1,0 +1,181 @@
+import json
+import mimetypes
+import os
+import re
+import secrets
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import media
+from reelbell import Reelbell
+from services import Hold, require
+
+STATIC = Path(__file__).parent / "static"
+ASSETS = {"/" + p.relative_to(STATIC).as_posix(): p for p in STATIC.rglob("*") if p.is_file()}
+ASSETS["/"] = STATIC / "index.html"
+
+
+def byte_range(value, size):
+    match = re.fullmatch(r"bytes=(\d*)-(\d*)", value)
+    if not match or not any(match.groups()):
+        raise ValueError
+    a, b = match.groups()
+    start = int(a) if a else max(0, size - int(b))
+    end = min(size - 1, int(b)) if a and b else size - 1
+    if start > end:
+        raise ValueError
+    return start, end
+
+
+class Server(ThreadingHTTPServer):
+    request_queue_size = 64
+
+    def __init__(self, address, app):
+        self.app = app
+        super().__init__(address, Handler)
+        self.hosts = {f"{host}:{port}" for host in ("localhost", "127.0.0.1", "[::1]")
+                      for port in (self.server_port, 19248)}
+
+    def handle_error(self, *args):
+        pass  # Never log request targets, filesystem names or upstream bodies.
+
+
+class Handler(BaseHTTPRequestHandler):
+    timeout = 60
+    server_version = "Reelbell"
+    sys_version = ""
+
+    def log_message(self, *args):
+        pass
+
+    def headers_for(self, status, mime, length, headers=None):
+        self.sent = True
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Cache-Control", "private, max-age=86400" if mime.startswith("image/") else "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header("Content-Security-Policy", "default-src 'self'; object-src 'none'; "
+                         "base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+        if length is not None:
+            self.send_header("Content-Length", str(length))
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+
+    def send(self, payload, mime="application/json", status=200):
+        if mime == "application/json":
+            payload = json.dumps(payload, allow_nan=False).encode()
+        self.headers_for(status, mime, len(payload))
+        if self.command != "HEAD":
+            self.wfile.write(payload)
+
+    def request_ok(self):
+        host = self.headers.get("Host")
+        origin = self.headers.get("Origin")
+        return (len(self.headers.get_all("Host", [])) == 1 and host in self.server.hosts
+                and self.headers.get("Sec-Fetch-Site", "none") in ("none", "same-origin")
+                and (origin == "http://" + host or (not origin and self.command != "POST")))
+
+    def dispatch(self):
+        self.sent = False
+        try:
+            app = self.server.app
+            u = urllib.parse.urlsplit(self.path)
+            path = u.path
+            if not self.request_ok() or u.netloc or u.scheme:
+                return self.send({}, status=403)
+            if self.command == "POST":
+                if (not path.startswith("/api/") or self.headers.get_content_type() != "application/json"
+                        or not secrets.compare_digest(self.headers.get("X-Reelbell", ""), app.token)):
+                    return self.send({}, status=403)
+                length = int(self.headers["Content-Length"])
+                require(0 < length <= 8192, "Invalid request")
+                return self.send(app.action(path[5:], json.loads(self.rfile.read(length))))
+            if path in ASSETS:
+                asset = ASSETS[path]
+                return self.send(asset.read_bytes(), mimetypes.guess_type(asset)[0] or "application/octet-stream")
+            if path == "/healthz":
+                return self.send(dict(ok=True, scanned=app.scanned))
+            if path == "/api/home":
+                return self.send(app.home())
+            if path == "/api/queue":
+                return self.send(app.queue())
+            if path == "/api/catalog":
+                return self.send({name: [dict(title=t["title"], year=t["year"], monitored=t["monitored"],
+                                              available=t["available"]) for t in titles.values()]
+                                  for name, titles in app.store.all("catalog").items()})
+            match = re.fullmatch(r"/(api/probe|image|play|stream)/([0-9a-f]{32})", path)
+            if not match or match[2] not in app.library:
+                return self.send({}, status=404)
+            entry = app.library[match[2]]
+            if match[1] == "image":
+                img = app.picture(entry, u.query == "wide")
+                return self.send(img, "image/png" if img.startswith(b"\x89") else
+                                 "image/webp" if img.startswith(b"RIFF") else "image/jpeg")
+            info = app.probe(match[2], entry["mtime"], entry["size"])
+            if match[1] == "api/probe":
+                return self.send(info)
+            with media.opened(entry) as f:
+                if match[1] == "play":
+                    require(info["direct"], "Use compatible streaming")
+                    return self.direct(f, entry["size"])
+                params = urllib.parse.parse_qs(u.query)
+                start = float(params.get("start", [0])[0])
+                require(0 <= start <= info["duration"], "Invalid time")
+                require(media.SLOTS.acquire(False), "Both players are busy")
+                try:
+                    return self.stream(f, start, info["copy"] and "encode" not in params)
+                finally:
+                    media.SLOTS.release()
+        except Hold as exc:
+            if not self.sent:
+                self.send(dict(error=str(exc)), status=409)
+        except Exception:
+            if not self.sent:
+                self.send(dict(error="Unavailable · check the service or file and try again"), status=502)
+
+    do_HEAD = do_POST = do_GET = dispatch
+
+    def direct(self, f, size):
+        value = self.headers.get("Range")
+        try:
+            a, b = byte_range(value, size) if value else (0, size - 1)
+        except ValueError:
+            return self.headers_for(416, "video/mp4", 0, {"Content-Range": f"bytes */{size}"})
+        headers = {"Accept-Ranges": "bytes"}
+        if value:
+            headers["Content-Range"] = f"bytes {a}-{b}/{size}"
+        remaining = b - a + 1
+        self.headers_for(206 if value else 200, "video/mp4", remaining, headers)
+        if self.command != "HEAD":
+            f.seek(a)
+            while remaining:
+                chunk = f.read(min(262144, remaining))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                remaining -= len(chunk)
+
+    def stream(self, f, start, copy):
+        self.headers_for(200, "video/mp4", None)
+        if self.command == "HEAD":
+            return
+        proc = media.stream(f, start, copy)
+        try:
+            while data := proc.stdout.read1(65536):
+                self.wfile.write(data)
+        finally:
+            proc.kill()
+            proc.wait()
+            proc.stdout.close()
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    app = Reelbell()
+    server = Server((os.getenv("HOST", "127.0.0.1"), int(os.getenv("PORT", "19248"))), app)
+    app.run()
+    server.serve_forever()
