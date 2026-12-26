@@ -329,7 +329,7 @@ s.serve_forever()
     await page.getByText('VPN unavailable',{exact:true}).waitFor()
     assert(await page.evaluate(async()=>{
       const result=await api('stream_check',{})
-      return result.vpn===false && result.sites.length>0
+      return result.vpn===false && Array.isArray(result.sites) && result.sites.length===0
     }))
     await page.close()
     console.log('PASS local hostname and closed VPN')

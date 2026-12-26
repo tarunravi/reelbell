@@ -62,21 +62,15 @@ function streaming(){
       <div class="actions"><button class="primary">Save stream</button><button type="button" data-stream="cancel">Cancel</button></div>
     </form>
     <div id="stream-collection">${streamCollection()}</div>
-    <div class="stream-lookup">
-      <div>
-        <h2>Where to watch anime</h2>
-        <p>Look up episode listings on AniList. Access varies by region and subscription.</p>
-      </div>
-      <form id="stream-anime" role="search">
-        <input name="query" aria-label="Anime title" type="search" required minlength="2" maxlength="120" placeholder="Search by anime title">
-        <button>Find providers</button>
-      </form>
-      <div id="stream-results" aria-live="polite"></div>
-    </div>
     <div class="stream-sites">
       <div class="heading">
-        <div><h2>Streaming sites</h2><p>A page can respond over the VPN even when playback is unavailable.</p></div>
-        <button data-stream="check">Check sites</button>
+        <div><h2>Streaming sites</h2>
+          <p>Check pages over the home VPN. A response doesn’t guarantee playback. Opening a copied address uses your browser’s connection.</p>
+        </div>
+        <div class="actions">
+          <input id="site-filter" type="search" aria-label="Filter streaming sites" placeholder="Filter sites" autocomplete="off">
+          <button data-stream="check">Check sites</button>
+        </div>
       </div>
       <p id="stream-report" role="status"></p>
       <div id="stream-directory"></div>
@@ -88,33 +82,34 @@ function streamReport(root,data){
   root.querySelector('#stream-vpn').innerHTML=data.vpn?statusPill('VPN connected','positive'):statusPill('VPN unavailable','warning')
   const sites=data.sites||[]
   const when=data.checked?'Last checked '+date(data.checked):'No checks yet.'
-  root.querySelector('#stream-report').textContent=data.vpn?when:'Check the home VPN and try again. '+when
-  const labels={
-    responded:['Responded','positive'],restricted:['Restricted','warning'],redirect:['Redirect','pending'],
-    unavailable:['Unavailable','warning'],untested:['Unchecked','quiet']
-  }
-  root.querySelector('#stream-directory').innerHTML=['Anime','Movies'].map(kind=>{
-    const group=sites.filter(s=>s.kind===kind)
-    if(!group.length)return ''
-    const count=group.filter(s=>s.status==='responded').length
-    return `<article><div class="heading"><h3>${kind}</h3><span class="soft">${data.checked?count+' of '+group.length+' responded':group.length+' sites'}</span></div>
-      ${group.map(s=>{
-        const lines=[s.domain,s.code?'HTTP '+s.code:'',s.ms!=null?s.ms+' ms':''].filter(Boolean)
-        return `<div class="stream-site">
-          <div><strong>${esc(s.name)}</strong><p>${esc(lines.join(' · '))}</p></div>
-          ${statusPill(...(labels[s.status]||labels.untested))}
-        </div>`
-      }).join('')}</article>`
-  }).join('')
+  root.querySelector('#stream-report').textContent=!data.vpn?'Check the home VPN and try again.':
+    data.directory_error?'Check the site list on the server.':sites.length?when:'No sites configured.'
+  const filter=root.querySelector('#site-filter')
+  filter.disabled=!sites.length
+  const render=()=>renderSites(root,sites,data.checked,filter.value.trim().toLowerCase())
+  filter.oninput=render
+  render()
 }
 
-function streamProviders(rows){
-  if(!rows.length)return '<p>No matches found. Try another title.</p>'
-  return rows.map(row=>{
-    const providers=row.providers.map(p=>`<span>${esc(p.name)} · ${esc(p.count)} ${p.count===1?'episode':'episodes'}</span>`).join('')
-    return `<div class="line"><strong>${esc([row.title,row.year].filter(Boolean).join(' · '))}</strong>
-      <div class="stream-providers">${providers||'No provider listed'}</div></div>`
-  }).join('')
+function renderSites(root,sites,checked,query){
+  const labels={
+    responded:['Responded','positive'],restricted:['Restricted','warning'],redirect:['Redirect','pending'],
+    timeout:['Timed out','warning'],unavailable:['Unavailable','warning'],untested:['Unchecked','quiet']
+  }
+  root.querySelector('#stream-directory').innerHTML=['Anime','Movies'].map(kind=>{
+    const group=sites.filter(s=>s.kind===kind && [s.name,s.domain,s.kind].join(' ').toLowerCase().includes(query))
+    if(!group.length)return ''
+    const count=group.filter(s=>s.status==='responded').length
+    return `<article><div class="heading"><h3>${kind}</h3><span class="soft">${checked?count+' of '+group.length+' responded':group.length+' sites'}</span></div>
+      ${group.map(s=>{
+        const lines=[s.code?'HTTP '+s.code:'',s.ms!=null?s.ms+' ms':''].filter(Boolean)
+        return `<div class="stream-site">
+          <div><strong>${esc(s.name)}</strong><p class="site-address">${esc(s.address)}</p></div>
+          <div class="site-result">${statusPill(...(labels[s.status]||labels.untested))}<p>${esc(lines.join(' · '))}</p></div>
+          <button data-stream="copy" aria-label="Copy address for ${esc(s.name)}">Copy</button>
+        </div>`
+      }).join('')}</article>`
+  }).join('') || (sites.length?empty('No matching sites.'):'')
 }
 
 async function initStreaming(){
@@ -146,38 +141,29 @@ async function initStreaming(){
     try{
       streamReport(root,await api(run?'stream_check':'stream_status',run?{}:undefined))
     }catch(e){
+      streamReport(root,{vpn:false,sites:[]})
       root.querySelector('#stream-vpn').innerHTML=statusPill('VPN unverified','warning')
       report.textContent=e.message
     }finally{check.disabled=false}
   }
-  root.onsubmit=async ev=>{
+  add.onsubmit=async ev=>{
     ev.preventDefault()
     ev.stopPropagation()
-    const form=ev.target
-    const submit=form.querySelector('button')
+    const submit=add.querySelector('button')
     if(submit.disabled)return
-    const save=form===add
-    const message=save?form.querySelector('[role=alert]'):root.querySelector('#stream-results')
-    const data=Object.fromEntries(new FormData(form))
-    message.textContent=save?'':'Looking up providers…'
-    submit.disabled=true
-    if(save)opener.disabled=add.querySelector('[data-stream=cancel]').disabled=true
+    const message=add.querySelector('[role=alert]')
+    message.textContent=''
+    submit.disabled=opener.disabled=add.querySelector('[data-stream=cancel]').disabled=true
     try{
-      if(save){
-        await api('stream_add',data)
-        opener.disabled=false
-        adding(false)
-        await update()
-      }else{
-        const results=await api('stream_anime',{query:data.query.trim()})
-        message.innerHTML=streamProviders(results)
-      }
+      await api('stream_add',Object.fromEntries(new FormData(add)))
+      opener.disabled=false
+      adding(false)
+      await update()
     }catch(e){
-      if(save&&add.hidden)notify(e.message)
+      if(add.hidden)notify(e.message)
       else message.textContent=e.message
     }finally{
-      submit.disabled=false
-      if(save)opener.disabled=add.querySelector('[data-stream=cancel]').disabled=false
+      submit.disabled=opener.disabled=add.querySelector('[data-stream=cancel]').disabled=false
     }
   }
   root.onclick=async ev=>{
@@ -186,6 +172,17 @@ async function initStreaming(){
     const action=b.dataset.stream
     if(action==='sample')return openPlayer({id:'sample',kind:'Stream',title:'VPN test · MDN flower clip',episode:''},0)
     if(action==='check')return checkSites(true)
+    if(action==='copy'){
+      const address=b.closest('.stream-site').querySelector('.site-address')
+      try{
+        await navigator.clipboard.writeText(address.textContent)
+        notify('Address copied')
+      }catch{
+        window.getSelection()?.selectAllChildren(address)
+        notify('Address selected. Use your copy shortcut.')
+      }
+      return
+    }
     if(action==='add'||action==='cancel')return adding(action==='add'&&add.hidden)
     const source=b.closest('[data-source]')
     if(!source)return

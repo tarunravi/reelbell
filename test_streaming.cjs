@@ -12,8 +12,8 @@ module.exports=async function streamingFlows(browser,url){
     const streams={sources:[],items:[]}
     const home={token:'mock',scanned:1,library:[],sources:[],history:{},recent:[],saved:{},streams}
     const status={vpn:true,checked:Math.floor(Date.now()/1000),sites:[
-      {name:'Evening <TV>',domain:'evening.invalid',kind:'Anime',status:'responded',code:200,ms:157},
-      {name:'Film studio',domain:'film.invalid',kind:'Movies',status:'restricted',code:403,ms:453}
+      {name:'Evening <TV>',domain:'evening.invalid',address:'https://evening.invalid/home',kind:'Anime',status:'responded',code:200,ms:157},
+      {name:'Film studio',domain:'film.invalid',address:'https://film.invalid/',kind:'Movies',status:'timeout',code:null,ms:4012}
     ]}
     const id='b'.repeat(32)
     page.on('pageerror',e=>errors.push(e.message))
@@ -36,10 +36,7 @@ module.exports=async function streamingFlows(browser,url){
         case 'home':return reply(home)
         case 'streams':return reply(streams)
         case 'stream_status':return reply(status)
-        case 'stream_check':return reply({...status,vpn:false})
-        case 'stream_anime':
-          assert.equal(body.query,'Nightfall')
-          return reply([{title:'Nightfall',year:2026,providers:[{name:'Moonlight',count:12}]}])
+        case 'stream_check':return reply({vpn:false,checked:0,sites:[]})
         case 'stream_add':
           assert.equal(body.kind,'feed')
           if(body.name==='Fail')return route.fulfill({status:409,json:{error:'Invalid feed'}})
@@ -69,9 +66,18 @@ module.exports=async function streamingFlows(browser,url){
     await page.keyboard.press('Escape')
     await page.waitForSelector('#theater',{state:'hidden'})
     assert(!calls.includes('progress'))
-    await page.fill('#stream-anime input','Nightfall')
-    await page.click('#stream-anime button')
-    await page.getByText('Moonlight · 12 episodes').waitFor()
+    await page.fill('#site-filter','EVENING')
+    assert.equal(await page.locator('.stream-site').count(),1)
+    await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:value=>window.copied=value}}))
+    await page.click('[data-stream=copy]')
+    assert.equal(await page.evaluate(()=>window.copied),'https://evening.invalid/home')
+    await page.fill('#site-filter','movies')
+    await page.getByText('Film studio').waitFor()
+    await page.getByText('Timed out',{exact:true}).waitFor()
+    await page.fill('#site-filter','none')
+    await page.getByText('No matching sites.').waitFor()
+    await page.fill('#site-filter','')
+    assert.equal(await page.locator('.stream-site').count(),2)
     await page.click('[data-stream=add]')
     await page.fill('#stream-add input[name=name]','Fail')
     await page.selectOption('#stream-add select','feed')
@@ -105,6 +111,7 @@ module.exports=async function streamingFlows(browser,url){
     await page.waitForSelector('.stream-card',{state:'detached'})
     await page.click('[data-stream=check]')
     await page.getByText('VPN unavailable').waitFor()
+    assert.equal(await page.locator('.stream-site').count(),0)
     assert.deepEqual(errors,[])
     await page.close()
     console.log('PASS Streaming',width)

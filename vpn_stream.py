@@ -8,29 +8,12 @@ import socket
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
-from urllib.parse import urlsplit
+from pathlib import Path
 
 from sources import _address, _public
 from services import require, Hold, label
 from streams import FEED_LIMIT
 
-SITES = [
-    ("Crunchyroll", "Anime", "https://www.crunchyroll.com/"),
-    ("HIDIVE", "Anime", "https://www.hidive.com/"),
-    ("Muse Asia", "Anime", "https://www.youtube.com/@MuseAsia"),
-    ("Ani-One Asia", "Anime", "https://www.youtube.com/AniOneAsia"),
-    ("VIZ", "Anime", "https://www.viz.com/anime"),
-    ("RetroCrush", "Anime", "https://www.retrocrush.tv/"),
-    ("AniKoto", "Anime", "https://anikoto.me/home"),
-    ("Tubi", "Movies", "https://tubitv.com/"),
-    ("Pluto TV", "Movies", "https://pluto.tv/"),
-    ("Plex", "Movies", "https://watch.plex.tv/"),
-    ("The Roku Channel", "Movies", "https://app.roku.com/"),
-    ("Kanopy", "Movies", "https://www.kanopy.com/"),
-    ("Hoopla", "Movies", "https://www.hoopladigital.com/"),
-    ("Xumo Play", "Movies", "https://play.xumo.com/live-guide"),
-    ("Internet Archive", "Movies", "https://archive.org/details/movies"),
-]
 RANGE = re.compile(r"bytes=(?:\d{1,16}-\d{0,16}|-\d{1,16})")
 DEVICE = os.getenv("CUEHOUSE_VPN_DEVICE", "tun0")
 MAX_VIDEO = 256 * 1024**3
@@ -99,8 +82,31 @@ def request(url, byte_range=None, body=None, timeout=8):
             yield response
 
 
+def load_sites():
+    """Only the reader operator can configure page addresses."""
+    try:
+        raw = Path(__file__).with_name("sites.json").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    rows = json.loads(raw)
+    require(isinstance(rows, list) and len(rows) <= 20)
+    sites = []
+    seen = set()
+    for row in rows:
+        require(isinstance(row, list) and len(row) == 3)
+        name, kind, url = row
+        require(isinstance(name, str) and 0 < len(name.strip()) <= 48 and label(name) == name)
+        require(kind in ("Anime", "Movies"))
+        parsed = _address(url)
+        require(len(url) <= 256 and "?" not in url and url not in seen)
+        seen.add(url)
+        sites.append(dict(name=name, kind=kind, address=url, domain=parsed.hostname,
+                          status="untested", ms=None, code=None))
+    return sites
+
+
 def check_site(site):
-    name, kind, url = site
+    url = site["address"]
     start = time.monotonic()
     try:
         with request(url, timeout=4) as response:
@@ -109,15 +115,20 @@ def check_site(site):
             if 300 <= code < 400:
                 status = "redirect"
             elif code == 200 and response.headers.get_content_type() == "text/html":
-                sample = response.read(8192).lower()
+                sample = response.read(32768).lower()
                 if any(s in sample for s in (b"just a moment...", b"access denied", b"verify you are human")):
                     status = "restricted"
-                elif sample:
+                elif any(s in sample for s in (b"website has been stopped", b"domain is for sale",
+                                                b"domain has expired", b"domain is parked")):
+                    status = "unavailable"
+                elif re.search(rb"<title\b[^>]*>\s*[^\s<]", sample):
                     status = "responded"
+    except TimeoutError:
+        status, code = "timeout", None
     except (OSError, ValueError, KeyError, Hold, http.client.HTTPException):
         status, code = "unavailable", None
-    return dict(name=name, kind=kind, domain=urlsplit(url).hostname, status=status,
-                code=code, ms=round(1000 * (time.monotonic() - start)))
+    return dict(site, status=status, code=code, ms=round(1000 * (time.monotonic() - start)))
+
 
 def anime(query):
     require(isinstance(query, str) and 2 <= len(query.strip()) <= 120 and label(query) == query)
@@ -175,12 +186,17 @@ def serve(sock):
             payload = json.loads(file.readline(16384))
         op = payload["op"]
         require(DEVICE and DEVICE != "lo" and socket.if_nametoindex(DEVICE))
-        if op == "status":
-            _resolve("graphql.anilist.co", 2)
-            return send(sock, {"vpn": True})
-        if op == "sites":
-            with ThreadPoolExecutor(max_workers=5) as pool:
-                return send(sock, {"sites": list(pool.map(check_site, SITES))})
+        if op in ("status", "sites"):
+            if op == "status":
+                _resolve("example.com", 2)
+            try:
+                sites = load_sites()
+            except (Hold, ValueError, OSError):
+                return send(sock, {"vpn": True, "sites": [], "directory_error": True})
+            if op == "sites":
+                with ThreadPoolExecutor(max_workers=5) as pool:
+                    sites = list(pool.map(check_site, sites))
+            return send(sock, {"vpn": True, "sites": sites})
         if op == "anime":
             return send(sock, {"rows": anime(payload["query"])})
         require(op in ("feed", "video"))

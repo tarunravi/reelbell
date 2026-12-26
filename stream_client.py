@@ -5,10 +5,9 @@ import socket
 import threading
 import time
 from contextlib import contextmanager
-from urllib.parse import urlsplit
 
 from services import Hold, require
-from vpn_stream import SITES, RANGE
+from vpn_stream import RANGE
 
 UNAVAILABLE = "The streaming VPN or provider is unavailable. Check Streaming and try again."
 
@@ -63,18 +62,26 @@ class Directory:
     def status(self, check=False):
         try:
             with channel("status") as (meta, _):
-                vpn = meta.get("vpn") is True
+                require(meta.get("vpn") is True)
+                sites = meta.get("sites", [])
         except Hold:
-            vpn = False
+            return dict(vpn=False, checked=0, sites=[])
+        if meta.get("directory_error") or not sites:
+            return dict(vpn=True, checked=0, sites=[], directory_error=bool(meta.get("directory_error")))
         with self.check_lock:
             cached = self.store.all("stream_directory").get("last", {})
-            if check and vpn and time.time() - cached.get("checked", 0) >= 60:
+            # Never reuse results from an older directory, even within the rate limit.
+            def entries(rows):
+                return [(s.get("name"), s.get("kind"), s.get("address")) for s in rows]
+
+            if entries(cached.get("sites", [])) != entries(sites):
+                cached = dict(sites=sites, checked=0)
+            if check and time.time() - cached["checked"] >= 60:
                 with channel("sites") as (results, _):
+                    require(not results.get("directory_error"), "Check the server's site directory.")
                     cached = dict(sites=results["sites"], checked=int(time.time()))
                 self.store.put("stream_directory", "last", cached)
-            return dict(vpn=vpn, checked=cached.get("checked", 0), sites=cached.get("sites") or [
-                dict(name=name, kind=kind, domain=urlsplit(url).hostname, status="untested", ms=None, code=None)
-                for name, kind, url in SITES])
+            return dict(vpn=True, **cached)
 
     def anime(self, query):
         require(isinstance(query, str) and 2 <= len(query.strip()) <= 120, "Enter an anime title.")

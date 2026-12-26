@@ -13,6 +13,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
+from cuehouse import Store
 import stream_client
 import vpn_stream
 from services import Hold
@@ -89,6 +90,73 @@ class TestVPN(unittest.TestCase):
             with self.assertRaises(Hold):
                 vpn_stream._resolve("public.invalid", 3)
             https.assert_called_once_with("cloudflare-dns.com", [ipaddress.ip_address("1.1.1.1")], 3)
+
+    def test_directory_uses_current_reader_configuration(self):
+        root = Path(self.path).parent
+        self.enter_patch(patch("vpn_stream.__file__", str(root / "vpn_stream.py")))
+        self.enter_patch(patch("vpn_stream._resolve"))
+        store = Store(root)
+        self.addCleanup(store.db.close)
+        directory = stream_client.Directory(store)
+        config = root / "sites.json"
+        store.put("stream_directory", "last", dict(sites=[dict(name="Legacy")], checked=123))
+        self.assertEqual(directory.status()["sites"], [])
+        url = "https://film.invalid/home"
+        config.write_text(json.dumps([["Films", "Movies", url]]))
+        with patch("vpn_stream.request") as outbound:
+            response = outbound.return_value.__enter__.return_value
+            response.status = 200
+            response.headers.get_content_type.return_value = "text/html"
+            html = b" " * 10800 + b"<title>Films</title>"
+            response.read.side_effect = lambda limit: html[:limit]
+            self.assertEqual(directory.status()["sites"][0]["status"], "untested")
+            outbound.assert_not_called()
+            checked = directory.status(check=True)
+            self.assertEqual(checked["sites"][0]["status"], "responded")
+            self.assertEqual(checked, directory.status(check=True))
+            outbound.assert_called_once_with(url, timeout=4)
+            config.write_text(json.dumps([["Films", "Movies", url + "/new"]]))
+            self.assertEqual(directory.status()["checked"], 0)
+            self.assertEqual(directory.status(check=True)["sites"][0]["address"], url + "/new")
+            with patch("socket.if_nametoindex", side_effect=OSError):
+                self.assertEqual(directory.status(check=True), dict(vpn=False, checked=0, sites=[]))
+            self.assertEqual(outbound.call_count, 2)
+
+    def test_invalid_directories_never_fetch(self):
+        config = Path(self.path).with_name("sites.json")
+        self.enter_patch(patch("vpn_stream.__file__", str(config.with_suffix(".py"))))
+        self.enter_patch(patch("vpn_stream._resolve"))
+        row = ["Movies", "Movies", "https://film.invalid/"]
+        with patch("vpn_stream.request") as outbound:
+            for raw in ["{", "{}", json.dumps([row, row]), json.dumps([row] * 21),
+                        json.dumps([["Invalid", "Games", row[2]]])]+[
+                            json.dumps([["Movie", "Movies", url]]) for url in (
+                                "http://film.invalid/", "https://127.0.0.1/", "https://user@film.invalid/",
+                                "https://film.invalid/?query=hidden", "https://film.invalid/#fragment")]:
+                config.write_text(raw)
+                with stream_client.channel("sites") as (meta, _):
+                    self.assertTrue(meta["directory_error"])
+                    self.assertEqual(meta["sites"], [])
+            outbound.assert_not_called()
+
+    def test_site_check_distinguishes_blocked_and_stopped_pages(self):
+        site = dict(address="https://example.invalid/")
+        for code, title, expected in [(200, "Just a moment...", "restricted"),
+                                      (200, "Sorry, the website has been stopped", "unavailable"),
+                                      (200, "Domain is for sale", "unavailable"),
+                                      (200, "", "unavailable"), (301, "Moved", "redirect"),
+                                      (403, "No", "restricted"), (200, "Movies", "responded")]:
+            with patch("vpn_stream.request") as outbound:
+                response = outbound.return_value.__enter__.return_value
+                response.status = code
+                response.headers.get_content_type.return_value = "text/html"
+                response.read.return_value = f"<title>{title}</title>".encode()
+                result = vpn_stream.check_site(site)
+                self.assertEqual((result["code"], result["status"]), (code, expected))
+                outbound.assert_called_once()
+
+        with patch("vpn_stream.request", side_effect=TimeoutError):
+            self.assertEqual(vpn_stream.check_site(site)["status"], "timeout")
 
     def test_range_validation(self):
         for response in (Sample(302), Sample(200), Sample(mime="text/html"),
