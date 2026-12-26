@@ -17,12 +17,12 @@
   display:flex;gap:14px;align-items:center;text-align:left;background:linear-gradient(120deg,#362d22aa,#ffffff08);
   min-height:92px;min-width:0;padding:16px
 }
-.stream-card:hover{background:#ffca8017;border-color:#ffca804d}
+.stream-card:hover{background:#ff654d17;border-color:#ff654d4d}
 .stream-card .soft{display:block;font-size:14px;font-weight:400;margin-top:5px;overflow-wrap:anywhere}
 .stream-card span{min-width:0}
 .stream-triangle{
   flex:none;display:grid;place-items:center;width:42px;height:42px;
-  color:var(--gold);border-radius:50%;border:1px solid #ffca8045;background:#ffca8012
+  color:var(--gold);border-radius:50%;border:1px solid #ff654d45;background:#ff654d12
 }
 .stream-triangle:before{content:"";border:7px solid transparent;border-left:11px solid currentColor;margin-right:-10px}
 .stream-manage{margin-top:16px;font-size:14px}

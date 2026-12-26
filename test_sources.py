@@ -2,6 +2,7 @@
 from copy import deepcopy
 import json
 import socket
+import ssl
 import unittest
 import urllib.parse as url
 from unittest.mock import patch
@@ -185,6 +186,14 @@ class Transport(unittest.TestCase):
             self.assertIs(_connect(("feed.invalid", 443), 5), dial.return_value)
         resolve.assert_called_once()
         dial.return_value.connect.assert_called_once_with(result[-1])
+
+    @patch("sources.http.client.HTTPSConnection")
+    def test_wrong_protocol_is_actionable(self, connection):
+        error = ssl.SSLError()
+        error.reason = "WRONG_VERSION_NUMBER"
+        connection.return_value.request.side_effect = error
+        with self.assertRaisesRegex(Hold, "HTTPS endpoint"):
+            _read(BASE + "/?key=opaque", 10)
 
     @patch("sources.http.client.HTTPSConnection")
     def test_response_bounds_and_status(self, connection):

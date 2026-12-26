@@ -179,6 +179,16 @@ class Tests(unittest.TestCase):
         self.app.queue()
         self.assertIn("/api/v2/auth/login", self.calls)
 
+    def test_launcher_link_loads_only_shell(self):
+        nav = {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Dest": "document",
+               "Sec-Fetch-Mode": "navigate", "Sec-Fetch-User": "?1"}
+        self.assertIn(b"<title>Cuehouse</title>", self.request("/", **nav))
+        for path in ("/api/home", "/api/catalog", "/healthz", "/?other"):
+            self.request(path, status=403, **nav)
+        self.request("/", status=403, Host="other.invalid", **nav)
+        del nav["Sec-Fetch-User"]
+        self.request("/", status=403, **nav)
+
     def test_origin_and_csrf(self):
         self.request("/api/home", status=403, Host="other.invalid")
         self.request("/api/home", status=403, **{"Sec-Fetch-Site": "cross-site"})

@@ -2,7 +2,8 @@
 import re
 
 from manifest import words
-from requests_db import QUALITY, integer
+import core
+from requests_db import integer
 from services import require
 
 
@@ -122,9 +123,4 @@ def rank_releases(rows, title, *, aliases=(), season=None, episode=None, absolut
     if episode is None and absolute is None and not year and len(years) > 1:
         return []  # The request must specify which film to use.
 
-    def score(row):
-        quality = row["quality"]
-        preference = QUALITY.index(quality) if quality in QUALITY else len(QUALITY)
-        return preference, not AVC.search(words(row["title"])), -row.get("seeds", 0), row["id"]
-
-    return sorted(choices.values(), key=score)
+    return core.release_order(choices.values(), lambda row: AVC.search(words(row["title"])))

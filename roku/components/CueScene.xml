@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="CueScene" extends="Scene">
+  <script type="text/brightscript" uri="pkg:/components/Model.brs"/>
+  <script type="text/brightscript" uri="pkg:/components/CueScene.brs"/>
+  <script type="text/brightscript" uri="pkg:/components/Library.brs"/>
+  <script type="text/brightscript" uri="pkg:/components/Player.brs"/>
+  <children>
+    <Group id="canvas"/>
+    <Video id="film" visible="false" width="1280" height="720" enableUI="false" notificationInterval="1"/>
+    <Group id="hud" visible="false"/>
+    <Group id="sheet"/>
+    <Group id="notice" visible="false">
+      <Rectangle width="1280" height="48" color="0x232630ff" translation="[0,620]"/>
+      <Label id="message" translation="[64,620]" width="1152" height="48" horizAlign="center" vertAlign="center" font="font:MediumSystemFont"/>
+    </Group>
+    <Timer id="fade" duration="4"/>
+    <Timer id="seekDelay" duration="0.55"/>
+    <Timer id="watchdog" duration="50"/>
+    <Timer id="toast" duration="5"/>
+  </children>
+</component>

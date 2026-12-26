@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Cuehouse — Your home cinema</title>
+<meta name="description" content="Watch your movies, anime and shows from one private library. Start in the browser, on your Mac or on Roku.">
+<meta name="theme-color" content="#080b11">
+<link rel="icon" href="/cue.svg">
+<link rel="preload" href="/courier.webp" as="image">
+<link rel="preload" href="/manrope.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/site.css">
+<script defer src="/site.js"></script>
+</head>
+<body>
+<main aria-label="Cuehouse apps">
+  <div class="film" aria-hidden="true">
+    <img class="current" src="/courier.webp" alt="" fetchpriority="high">
+    <img src="/orbit.webp" alt="" fetchpriority="low">
+    <img src="/turnout.webp" alt="" fetchpriority="low">
+  </div>
+  <header>
+    <a class="brand" href="/"><img src="/cue.svg" width="40" height="40" alt="">Cuehouse</a>
+    <a class="repo" href="https://github.com/tarunravi/reelbell">GitHub <svg viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+    <button class="setup">Connect a server</button>
+  </header>
+  <section class="panels" aria-live="polite">
+    <article id="web">
+      <h1>Your home<br>cinema<span>.</span></h1>
+      <p>Movies, anime and shows from your own library. Pick up where you left off on any screen.</p>
+      <div class="actions">
+        <a class="cta" href="http://cuehouse.localhost:19248/" id="launch"><svg viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M5 3.7Q5 2 6.5 2.8L21 11q1.7 1 0 2L6.5 21.2Q5 22 5 20.3Z"/></svg>Open Cuehouse</a>
+        <a class="learn" href="https://github.com/tarunravi/reelbell#try-it">Setup guide <svg viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
+      </div>
+    </article>
+    <article id="mac" hidden>
+      <h1>Made for<br>your Mac<span>.</span></h1>
+      <p>Give your library its own window. Use keyboard shortcuts to skip a scene or go full screen.</p>
+      <div class="actions"><a class="cta" href="https://github.com/tarunravi/reelbell/tree/main/desktop#build">Build for macOS <svg viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></svg></a><span>Apple silicon · macOS 15+</span></div>
+    </article>
+    <article id="tv" hidden>
+      <h1>Take the<br>big screen<span>.</span></h1>
+      <p>Pair a Roku with your home library. Choose the audio, captions and playback speed from your remote.</p>
+      <div class="actions">
+        <a class="cta" href="/cuehouse-roku.zip" download><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>Roku developer ZIP</a>
+        <a class="learn" href="https://github.com/tarunravi/reelbell/tree/main/roku">Pairing guide <svg viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
+      </div>
+    </article>
+  </section>
+  <footer>
+    <nav aria-label="Choose an app">
+      <button aria-controls="web" aria-pressed="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4.4" ry="9.5"/><path d="M3 12h18"/></svg>Web</button>
+      <button aria-controls="mac" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="13" rx="2"/><path d="M1.5 20h21"/></svg>Mac</button>
+      <button aria-controls="tv" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M9 21h6"/></svg>Roku</button>
+    </nav>
+    <div class="paging">
+      <span><b>01</b> / 03</span>
+      <button aria-label="Previous app"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <button aria-label="Next app"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+    </div>
+  </footer>
+</main>
+<dialog aria-labelledby="title">
+  <form>
+    <button type="button" class="close" aria-label="Close">×</button>
+    <img src="/cue.svg" width="40" height="40" alt="">
+    <h2 id="title">Connect a server</h2>
+    <p>Start Cuehouse on your server. On another computer, open your private tunnel first.</p>
+    <label for="origin">Cuehouse address</label>
+    <input required type="url" id="origin" autocomplete="off" spellcheck="false" value="http://cuehouse.localhost:19248">
+    <p class="helper">Use a local address. This page opens it in your browser. Nothing is sent to this site.</p>
+    <button class="cta">Open library →</button>
+    <a href="https://github.com/tarunravi/reelbell#try-it">Set up a new server</a>
+  </form>
+</dialog>
+</body>
+</html>

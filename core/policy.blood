@@ -1,0 +1,54 @@
+namespace cuehouse
+
+@export("cuehouse_abi")
+pub fn abi() -> u64 {
+    1
+}
+
+// Lower keys win. Zero is reserved for traps. Keep failed attempts
+// visible at the end, but never offer them as automatic replacements.
+@export("cuehouse_source_key")
+pub fn source_key(healthy: u64, attempted: u64, local: u64, language_match: u64, quality_match: u64, ms: u64) -> u64 {
+    let tier: u64 = 0
+    if attempted != 0 {
+        tier = 9
+    } else if healthy == 0 {
+        tier = 8
+    } else {
+        if language_match == 0 { tier += 4 }
+        if local == 0 { tier += 2 }
+        if quality_match == 0 { tier += 1 }
+    }
+    let latency = if ms > 4294967295 { 4294967295 } else { ms }
+    1 + tier * 4294967296 + latency
+}
+
+@export("cuehouse_playable")
+pub fn playable(key: u64) -> u64 {
+    if key > 0 && key <= 8 * 4294967296 { 1 } else { 0 }
+}
+
+// Match the release policy for already validated titles and episodes.
+@export("cuehouse_release_key")
+pub fn release_key(height: u64, avc: u64, seeds: u64) -> u64 {
+    let rank: u64 = 3
+    if height == 1080 { rank = 0 }
+    if height == 720 { rank = 1 }
+    if height == 2160 { rank = 2 }
+    let codec: u64 = if avc == 0 { 1 } else { 0 }
+    let count = if seeds > 2147483647 { 2147483647 } else { seeds }
+    (rank * 2 + codec + 1) * 2147483648 - count
+}
+
+@export("cuehouse_progress")
+pub fn progress(position: f64, duration: f64, ended: u64) -> u64 {
+    if !(position >= 0.0 && position <= duration && duration <= 604800.0) { return 0 }
+    if ended != 0 && duration > 0.0 && position >= duration - 1.0 { return 2 }
+    1
+}
+
+@export("cuehouse_resume")
+pub fn resume(position: f64, duration: f64, done: u64) -> f64 {
+    if done != 0 || progress(position, duration, 0) == 0 { return 0.0 }
+    position
+}

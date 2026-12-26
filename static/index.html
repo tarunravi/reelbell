@@ -3,14 +3,21 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#101315">
+<meta name="theme-color" content="#0a0c10">
 <title>Cuehouse</title>
+<link rel="icon" href="/cue.svg">
+<link rel="preload" href="/fonts/manrope.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css">
 <link rel="stylesheet" href="/player.css">
 <link rel="stylesheet" href="/streaming.css">
 <link rel="stylesheet" href="/browse.css">
 <link rel="stylesheet" href="/manage.css">
 <link rel="stylesheet" href="/watch.css">
+<link rel="stylesheet" href="/connect.css">
+<link rel="stylesheet" href="/house.css">
+<link rel="stylesheet" href="/settings.css">
+<script defer src="/connect.js"></script>
+<script defer src="/shelves.js"></script>
 <script defer src="/streaming.js"></script>
 <script defer src="/manage.js"></script>
 <script defer src="/browse.js"></script>
@@ -22,15 +29,12 @@
 <body>
 <header>
 <a class="brand" href="#home" aria-label="Cuehouse">
-  <svg viewBox="0 0 40 40" width="36" height="36" aria-hidden="true">
-    <path d="M4 33V14L20 5l16 9v19M10 33V18l10-6 10 6v15" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
-    <path fill="currentColor" d="M17 20v12l10-6z"/>
-  </svg>Cuehouse
+  <img src="/cue.svg" alt="" width="35" height="35">Cuehouse
 </a>
 <nav aria-label="Browse">
   <a href="#home">Home</a>
-  <a href="#library">Library</a>
   <a href="#discover">Discover</a>
+  <a href="#library">Library</a>
   <a href="#settings">Settings</a>
 </nav>
 <a class="search" href="#search" aria-label="Search" aria-keyshortcuts="/">
@@ -39,7 +43,7 @@
   </svg>Search<kbd>/</kbd>
 </a>
 </header>
-<main><section>Opening the library…</section></main>
+<main><div class="opening" role="status"><img src="/cue.svg" alt="" width="60" height="60">Opening your library…</div></main>
 <dialog aria-label="Details"></dialog>
 <dialog id="theater" aria-labelledby="now-playing">
   <div class="screen" tabindex="-1">
@@ -51,7 +55,7 @@
         </button>
         <div class="playing-title"><small></small><strong id="now-playing"></strong></div>
         <span class="signature" aria-hidden="true">
-          <svg viewBox="0 0 40 40"><path d="M4 33V14L20 5l16 9v19M10 33V18l10-6 10 6v15"/><path fill="currentColor" stroke="none" d="M17 20v12l10-6z"/></svg>Cuehouse
+          <img src="/cue.svg" alt="" width="23" height="23">Cuehouse
         </span>
       </div>
       <button class="center-play" data-cmd="toggle" title="Play" tabindex="-1" aria-label="Play video">

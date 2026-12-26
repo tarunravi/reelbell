@@ -43,7 +43,6 @@ function card(e){
     <strong>${esc(e.title)}</strong><span class="soft">${esc(resume(e)?time(h.duration-h.position)+' left':[e.episode||e.kind,e.year].filter(Boolean).join(' · '))}</span></button>`
 }
 const grid = rows => '<div class="grid">'+rows.map(card).join('')+'</div>'
-const rail = (title,rows) => rows.length ? section(title,'<div class="rail">'+rows.slice(0,24).map(card).join('')+'</div>','<a href="#library">View all →</a>') : ''
 const playButton = e => button(resume(e)?'▶  Resume '+time(resume(e)):'▶  Play','play',e.id,'primary')
 function unique(rows){
   const seen=new Set()
@@ -53,24 +52,10 @@ function unique(rows){
     seen.add(e.title);return true
   })
 }
-function home(){
-  const watching=items.filter(resume).sort((a,b)=>historyFor(b).updated-historyFor(a).updated)
-  const picks=unique(items.filter(e=>!historyFor(e).done))
-  const e=watching[0]||picks[0]||items[0]
-  const alerts=state.recent.filter(r=>r.following)
-  return (e?`<section class="hero">${image(e,true)}<div class="copy"><small>${watching.length?'Continue watching':'Now in your library'}</small>
-    <h1>${esc(e.title)}</h1><strong>${esc(meta(e))}</strong><p>${esc(e.overview)}</p>
-    <div class="actions">${playButton(e)}${button(e.kind==='Series'?'Episodes & details':'More info','detail',e.id)}</div></div></section>`:
-    `<section class="hero"><div class="copy"><small>Cuehouse</small><h1>${state.scanned?'Your library is empty':'Scanning your library…'}</h1>
-    <p>Movies and series will appear here when the media folders are available.</p><div class="actions"><a class="button primary" href="#search">Search and request</a><a class="button" href="#sources">Check sources</a></div></div></section>`)+
-    rail('Continue watching',watching)+rankings()+(alerts.length?section('From your follows',releases(alerts.slice(0,3)),'<a href="#discover">All releases →</a>'):'')+
-    rail('My list',items.filter(e=>state.saved[e.id]).sort((a,b)=>state.saved[b.id]-state.saved[a.id]))+rail('Recently added',unique(items))+rail('Movies',items.filter(e=>e.kind==='Movie'))+
-    rail('Series',unique(items.filter(e=>e.kind==='Series')))+rail('Watch again',items.filter(e=>historyFor(e).done))
-}
 function library(){
   let rows=items.filter(e=>filter==='All'||e.kind===filter||(filter==='My list'&&state.saved[e.id])||(filter==='Watched'&&historyFor(e).done))
   if(sort==='Title') rows.sort((a,b)=>(a.title+a.episode).localeCompare(b.title+b.episode,undefined,{numeric:true}))
-  return `<section><small>${rows.length} videos</small><h1>Library</h1><div class="actions">${['All','Movie','Series','My list','Watched'].map(f=>button(f==='Movie'?'Movies':f,'filter',f,filter===f?'active':'')).join('')}
+  return `<section class="collection"><h1>Library <span>${rows.length}</span></h1><div class="actions">${['All','Movie','Series','My list','Watched'].map(f=>button(f==='Movie'?'Movies':f,'filter',f,filter===f?'active':'')).join('')}
     ${button(sort==='Recent'?'Recently added ↓':'Title A–Z','sort')}${button('Rescan','scan')}</div>
     ${rows.length?grid(rows):empty('No videos here yet.')}</section>`
 }
@@ -155,7 +140,7 @@ function releases(rows){
 }
 function discover(){
   const followed=Object.entries(state.follows)
-  return `<section><small>From your feeds</small><h1>Discover</h1>
+  return `<section class="discover"><h1>Discover</h1>${categoryTabs()}</section>${rankings()}<section><h2>From your feeds</h2>
     <div class="actions"><a href="#search" class="button primary">Search and request</a>${button('Request by title','by-title')}</div>
     <details class="panel" id="follows" ${followed.length?'open':''}><summary>Follow a season · ${followed.length}</summary>
       <p>Highlight new episodes here without downloading them.</p>
@@ -206,19 +191,20 @@ function sourceForm(source){
       <button class="primary">${source?'Replace and enable':'Add source'}</button>
     </form></div>`)
 }
-const settingsTabs={settings:'Overview',queue:'Queue',sources:'Sources',streaming:'Online video'}
+const settingsTabs={settings:'Overview',connections:'Connections',queue:'Queue',sources:'Sources',streaming:'Online video'}
 function settingsNav(){
   return `<section class="settings-nav"><small>Settings</small><div class="actions">
-    ${Object.entries(settingsTabs).map(([key,name])=>`<a class="button" href="#${key}" ${page()===key?'aria-current="page"':''}>${name}</a>`).join('')}
+    ${Object.entries(settingsTabs).map(([key,name])=>`<a class="button" href="#${key}" ${page()===key?'aria-current="page"':''}>${settingsIcon(key)}${name}</a>`).join('')}
   </div></section>`
 }
 function settings(){
   const cards=[
+    ['connections','Connections','Check the server, test qBittorrent or pair a TV','Device setup'],
     ['queue','Queue','Requests, progress and transfers',state.requests.length+' requests'],
     ['sources','Sources','Feeds and connection health',state.sources.filter(s=>s.enabled).length+' active'],
     ['streaming','Online video','Stream links, VPN and site checks',(state.streams?.sources?.length||0)+' feeds']
   ]
-  return `<section class="settings-cards">${cards.map(([key,title,body,info])=>`<a href="#${key}"><small>${esc(info)}</small><h2>${title} ↗</h2><p>${body}</p></a>`).join('')}</section>`
+  return `<section class="settings-cards">${cards.map(([key,title,body,info])=>`<a href="#${key}">${settingsIcon(key)}<small>${esc(info)}</small><h2>${title}</h2><p>${body}</p></a>`).join('')}</section>`
 }
 function titleForm(){
   const query=$('#find input')?.value.trim()||''
@@ -264,16 +250,26 @@ async function refresh(){
     else a.removeAttribute('aria-current')
   })
   leaveWatch()
-  const screens={library,streaming,discover,queue,sources,search,settings,watch:()=>'<section id="opening">Finding title…</section>'}
+  const screens={library,connections,streaming,discover,queue,sources,search,settings,watch:()=>'<section id="opening">Finding title…</section>'}
   main.innerHTML=(Object.hasOwn(settingsTabs,page())?settingsNav():'')+(Object.hasOwn(screens,page())?screens[page()]():home())
+  document.body.dataset.page=page()
+  const currentTab=$('.settings-nav [aria-current]')
+  if(currentTab)currentTab.parentElement.scrollLeft=currentTab.offsetLeft-currentTab.parentElement.offsetLeft-12
+  if(page()==='connections')Promise.resolve(initConnections()).catch(fail)
   if(page()==='watch')startWatch(current).catch(fail)
-  if(page()==='home')startRankings()
+  if(['home','discover'].includes(page()))startRankings()
   if(page()==='streaming')initStreaming().catch(fail)
   if($('#client')) client()
   if($('#find'))startSearch()
   if(!state.scanned&&page()==='home') setTimeout(()=>{if(current===view)refresh().catch(fail)},2000)
 }
-function fail(e){notify(e.message||'Please try again')}
+function fail(e){
+  if(!state && $('.opening')){
+    $('.opening').innerHTML='<img src="/cue.svg" alt="" width="64" height="64"><h2>Can’t reach your library</h2><p>Check the server or your local connection.</p>'+button('Reconnect','refresh','','primary')
+    return
+  }
+  notify(e.message||'Please try again')
+}
 window.onhashchange=()=>{leaveWatch();theater.close();modal.close();scrollTo(0,0);refresh().catch(fail)}
 window.addEventListener('keydown',event=>{
   if(event.key!=='/'||event.altKey||event.ctrlKey||event.metaKey||modal.open||theater.open||event.target.matches('input,select,textarea'))return

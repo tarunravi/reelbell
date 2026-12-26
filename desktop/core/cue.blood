@@ -1,0 +1,86 @@
+namespace cue
+
+// Foundation splits the URL. Accept only bare origins and never send plaintext
+// outside the local tunnel. Keep just the last successful connection.
+@derive(std.Json)
+priv struct Event {
+    priv action: str
+    priv origin: str
+    priv scheme: str
+    priv host: str
+    priv port: u64
+    priv saved: str
+}
+
+@derive(std.Json)
+priv struct Decision {
+    priv phase: str
+    priv address: str
+    priv saved: str
+    priv message: str
+}
+
+priv fn local(host: str) -> bool {
+    host == "cuehouse.localhost" || host == "localhost" || host == "127.0.0.1" || host == "[::1]"
+}
+
+priv fn decide(e: Event) -> Decision {
+    let home = "http://cuehouse.localhost:19248"
+    let address = if e.saved.is_empty() { home } else { e.saved.clone() }
+    let d = Decision { phase: "picker", address, saved: e.saved.clone(), message: "" }
+    if e.action == "forget" {
+        d.saved = ""
+        d.address = home
+        return d
+    }
+    if e.action == "choose" { return d }
+    if e.action == "start" && e.saved.is_empty() { return d }
+    d.address = e.origin.clone()
+    if e.host.is_empty() || e.port == 0 || e.port > 65535 ||
+        !(e.scheme == "https" || (e.scheme == "http" && local(e.host))) {
+        d.message = "Use a local HTTP or HTTPS server address without a path, login or query."
+        return d
+    }
+    if e.action == "start" || e.action == "connect" || e.action == "test" {
+        d.phase = "checking"
+        d.message = "Checking your server…"
+    }
+    if e.action == "tested" { d.message = "Connected • Ready to open" }
+    if e.action == "open" {
+        d.phase = "online"
+        d.saved = e.origin.clone()
+    }
+    if e.action == "failed" || e.action == "lost" {
+        d.message = "Check the address and make sure your server and tunnel are running."
+        if local(e.host) { d.message = "Make sure your local tunnel and home server are running, then try again." }
+        if e.action == "lost" { d.phase = "offline" }
+    }
+    d
+}
+
+@export("cue_decide")
+pub fn respond(input: [u8], mut output: [u8]) -> u64 {
+    let e = try { std.json.decode_bytes<Event>(input)? } catch { std.json.Bad { .. } => return 0 }
+    let bytes = std.bytes.of_str(std.json.encode(decide(e)))
+    if bytes.len() > output.len() { return 0 }
+    for i in 0..bytes.len() { output[i] = bytes[i] }
+    bytes.len()
+}
+
+// Ignore one missed heartbeat. Any successful probe resets the counter.
+@export("cue_misses")
+pub fn misses(previous: u64, ok: u64) -> u64 {
+    if ok != 0 { return 0 }
+    if previous == 0 { 1 } else { 2 }
+}
+
+// Clamp jumps to the seekable duration, in milliseconds.
+@export("cue_seek")
+pub fn seek(at: u64, duration: u64, forward: u64) -> u64 {
+    if at > duration { return duration }
+    if forward != 0 {
+        if duration - at < 10000 { return duration }
+        return at + 10000
+    }
+    if at < 10000 { 0 } else { at - 10000 }
+}

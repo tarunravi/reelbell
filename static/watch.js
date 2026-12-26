@@ -6,12 +6,12 @@ function startRankings(){
   for(const [kind,name] of Object.entries(charts)){
     const slot=$('#chart-'+kind)
     if(!slot)continue
-    slot.innerHTML=section(name,'<div class="chart-wait" role="status">Loading titles…</div>')
+    slot.innerHTML=section(name,'<div class="chart-wait" role="status" aria-label="Loading titles">'+ '<i></i>'.repeat(8)+'</div>')
     api('trending',{kind}).then(rows=>{
       if(!slot.isConnected)return
       for(const r of rows)studio.set(String(r.id),r)
-      slot.innerHTML=rows.length?section(name,`<div class="rail">${rows.map((r,i)=>`<div class="place"><span>${i+1}</span>${coverCard(r)}</div>`).join('')}</div>`):''
-    }).catch(()=>{if(slot.isConnected)slot.replaceChildren()})
+      slot.innerHTML=rows.length?shelf(name,rows.map((r,i)=>`<div class="place"><span>${i+1}</span>${coverCard(r)}</div>`).join('')):chartEmpty(kind)
+    }).catch(()=>{if(slot.isConnected)slot.innerHTML=chartEmpty(kind)})
   }
 }
 

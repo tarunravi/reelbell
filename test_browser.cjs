@@ -320,6 +320,7 @@ s.serve_forever()
       stdio:['ignore','pipe','inherit']})
     const port = Number((await once(server.stdout,'data'))[0])
     browser = await chromium.launch({args:['--disable-gpu','--disable-audio-output']})
+    await require('./test_shelves.cjs')(browser,'http://127.0.0.1:'+port)
     await require('./test_inline.cjs')(browser,'http://127.0.0.1:'+port)
     await require('./test_browse.cjs')(browser,'http://127.0.0.1:'+port)
     for(const width of [1440,320]){

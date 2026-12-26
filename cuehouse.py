@@ -12,6 +12,8 @@ import time
 from pathlib import Path
 
 import media
+import core
+import connections
 from streams import Streams
 from stream_client import Directory, read_feed
 from manifest import manifest, words
@@ -388,6 +390,10 @@ class Cuehouse:
 
     def action(self, route, body):
         ident = str(body.get("id", ""))
+        if route in ("connection_status", "connection_test"):
+            return connections.action(self, route, body)
+        if route in ("tv_status", "tv_code", "tv_revoke"):
+            return self.tv.action(route, body)
         if route == "stream_add":
             return self.streams.add(body)
         if route == "stream_refresh":
@@ -427,7 +433,10 @@ class Cuehouse:
                 self.streams.resolve(ident)
             p, d = float(body["position"]), float(body["duration"])
             require(0 <= p <= d <= 604800, "Invalid position")
-            self.store.put("history", ident, dict(position=p, duration=d, updated=now(), done=body["done"] is True))
+            record = core.progress(p, d, body["done"] is True)
+            if not d:  # The manual watched toggle has no playback clock.
+                record["done"] = body["done"] is True
+            self.store.put("history", ident, dict(record, updated=now()))
         elif route == "save":
             require(ident in self.library, "Media unavailable")
             self.store.put("saved", ident, now() if body["saved"] is True else None)

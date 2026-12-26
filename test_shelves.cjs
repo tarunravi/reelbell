@@ -1,0 +1,69 @@
+const assert=require('node:assert/strict')
+const path=require('node:path')
+
+module.exports=async function shelves(browser,origin){
+  for(const width of [1440,820,390,320]){
+    const page=await browser.newPage({viewport:{width,height:880}})
+    page.setDefaultTimeout(6000)
+    const errors=[]
+    page.on('pageerror',e=>errors.push(e.message))
+    const titles=['The Last Courier','Crossing Europa','Final Turn','Blue Hour','Wide Awake','Second Summer','The Lookout','Days in July']
+    const library=titles.map((title,i)=>({title,id:'item'+i,kind:i===0?'Series':'Movie',
+      episode:i===0?'S01E06':'',year:2026,genres:['Adventure','Drama'],mtime:100-i}))
+    const home={library,scanned:1,token:'mock',recent:[],saved:{},history:{item0:{position:660,duration:1560},
+      item1:{position:1278,duration:6000}},follows:{},requests:[],sources:[],streams:{sources:[]}}
+    const charts=library.map(({title},i)=>({id:i+1,title,year:2026,format:'TV',episodes:12,aired:8,poster:'/anime-cover/'+i+'.jpg'}))
+    const fixtures={home,trending:charts,connection_status:{endpoint:'http://127.0.0.1:8181',vpn:true,
+      feeds:{total:8,enabled:8,errors:2},indexes:{total:1,errors:0}},connection_test:{endpoint:'http://127.0.0.1:8181',version:'v5.1.0'},
+      tv_status:{enabled:true,url:'http://192.168.1.2:19250',paired:false},
+      tv_code:{url:'http://192.168.1.2:19250',code:'00123456',expires:Math.floor(Date.now()/1000)+300}}
+    await page.route('**/*',route=>{
+      const url=new URL(route.request().url()),p=url.pathname
+      if(url.origin!==origin){errors.push('Unexpected outbound request');return route.abort()}
+      if(p.startsWith('/api/')){
+        const key=p.slice(5)
+        if(!Object.hasOwn(fixtures,key))errors.push('Unexpected '+key)
+        return route.fulfill({json:fixtures[key]||{}})
+      }
+      if(p.startsWith('/image/')||p.startsWith('/anime-cover/')){
+        const n=Number(p.match(/\d+/)[0])
+        return route.fulfill({path:path.join(__dirname,['static/courier.webp','site/orbit.webp','site/turnout.webp'][n%3])})
+      }
+      return route.continue()
+    })
+    async function fit(label){
+      await page.evaluate(()=>document.fonts.ready)
+      assert(await page.evaluate(()=>document.body.scrollWidth<=innerWidth),label+' '+width)
+      if(process.env.CUEHOUSE_SHOTS)await page.screenshot({animations:'disabled',path:path.join(process.env.CUEHOUSE_SHOTS,label+'-'+width+'.png')})
+    }
+    await page.goto(origin)
+    await page.waitForSelector('#chart-anime .match-card')
+    await fit('home')
+    await page.click('[data-spot=forward]')
+    await page.getByRole('heading',{name:titles[1]}).waitFor()
+    await page.click('[data-spot=back]')
+    assert.equal(await page.textContent('.hero h1'),titles[0])
+    await page.click('#chart-anime [data-slide=forward]')
+    await page.waitForFunction(()=>document.querySelector('#chart-anime .rail').scrollLeft>1)
+    await page.click('a[href="#discover"]')
+    await page.click('[data-category=movie]')
+    await page.waitForSelector('#chart-movie .match-card')
+    assert.equal(await page.locator('.chart:visible').count(),1)
+    await fit('discover')
+    await page.click('a[href="#settings"]')
+    await page.click('.settings-nav a[href="#connections"]')
+    await page.click('[data-test]:enabled')
+    await page.getByText(/Connected · qBittorrent/).waitFor()
+    await fit('connections')
+    await page.click('#connections summary')
+    assert.equal(await page.inputValue('[data-port]'),'8181')
+    await page.fill('[data-port]','8123')
+    assert.equal(await page.textContent('[data-setting]'),'QBIT_URL=http://127.0.0.1:8123')
+    await page.click('[data-pair]')
+    await page.getByText('00123456').waitFor()
+    await fit('pairing')
+    assert.deepEqual(errors,[])
+    await page.close()
+    console.log('PASS feature, shelves, browse filters and connection setup',width)
+  }
+}

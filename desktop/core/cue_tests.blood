@@ -1,0 +1,38 @@
+namespace cue
+
+test "first launch, test, connect, reopen and forget" {
+    let e = Event { action: "start", origin: "http://localhost:1234", scheme: "http", host: "localhost", port: 1234, saved: "" }
+    assert decide(e).phase == "picker"
+    e.action = "test"
+    assert decide(e).phase == "checking"
+    e.action = "tested"
+    assert decide(e).saved == ""
+    e.action = "open"
+    e.saved = decide(e).saved
+    assert e.saved == e.origin
+    e.action = "start"
+    assert decide(e).phase == "checking"
+    e.action = "lost"
+    assert decide(e).phase == "offline"
+    assert decide(e).saved == e.origin
+    e.action = "forget"
+    assert decide(e).saved == ""
+}
+
+test "addresses are validated before probing" {
+    let e = Event { action: "connect", origin: "http://example.org", scheme: "http", host: "example.org", port: 80, saved: "" }
+    assert decide(e).phase == "picker"
+    e.scheme = "https"
+    assert decide(e).phase == "checking"
+    e.port = 65536
+    assert decide(e).phase == "picker"
+}
+
+test "heartbeat recovery and playback edges" {
+    assert misses(0, 0) == 1
+    assert misses(1, 1) == 0
+    assert misses(1, 0) == 2
+    assert seek(9000, 16000, 0) == 0
+    assert seek(9000, 16000, 1) == 16000
+    assert seek(15000, 20000, 0) == 5000
+}

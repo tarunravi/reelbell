@@ -1,0 +1,47 @@
+#connections{line-height:1.45;max-width:970px;--link:#ff8876}
+#connections h2{margin:0 0 8px}
+#connections h2 span{font-size:13px;color:var(--soft);margin-left:6px;font-weight:500;letter-spacing:0}
+#connections ol{
+  padding:0;list-style:none;counter-reset:step;border:1px solid #ffffff16;
+  border-radius:15px;background:#13161c;margin:25px 0 0
+}
+#connections li{position:relative;padding:23px 26px 23px 80px;counter-increment:step;overflow-wrap:anywhere}
+#connections li+li{border-top:1px solid #ffffff16}
+#connections li::before{
+  content:counter(step,decimal-leading-zero);position:absolute;left:26px;top:24px;
+  font:700 15px/1.75 var(--display);letter-spacing:.03em;color:var(--link)
+}
+#connections .cn-row{display:flex;align-items:center;justify-content:space-between;gap:6px 18px;flex-wrap:wrap}
+#connections p,#connections summary,#connections a{font-size:14px}
+#connections p{margin:6px 0;color:var(--soft);max-width:74ch}
+#connections strong{font-size:15px;font-weight:650;user-select:all;font-variant-numeric:tabular-nums}
+#connections code{color:var(--paper);background:#ffffff0a;padding:2px 5px;border-radius:5px}
+#connections a,#connections summary{color:var(--link);padding:9px 0;display:inline-block;font-weight:600}
+#connections summary{display:list-item;cursor:pointer;width:fit-content}
+#connections a:hover,#connections summary:hover{text-decoration:underline}
+#connections button{font-size:14px}
+#connections [data-test]:enabled{background:#ff553d;color:#0a0c10}
+#connections [data-test]:enabled:hover{background:#ff7966}
+#connections [data-expiry]{font-variant-numeric:tabular-nums}
+#connections .cn-code{
+  display:inline-block;padding:11px 13px;border-radius:10px;background:#ffffff0c;
+  margin:12px 0;font:750 clamp(20px,5.8vw,31px)/1.35 var(--display);
+  letter-spacing:.15em;font-variant-numeric:tabular-nums
+}
+#connections p[data-tone=issue]{color:#ffbb91}
+#connections p[data-tone=ok]{color:#92debf}
+#connections p:is([data-tone=ok],[data-tone=issue])::before{
+  content:"";display:inline-block;width:6px;height:6px;border-radius:100%;background:currentColor;
+  margin-right:9px;vertical-align:middle
+}
+@media(max-width:620px){
+  #connections li{padding:18px 16px}
+  #connections li::before{left:17px;top:18px}
+  #connections h2{padding-left:32px;margin-bottom:14px}
+  #connections .cn-row{gap:5px 10px}
+  #connections .cn-row+.cn-row{margin-top:12px}
+  #connections .cn-row a{padding:5px 0}
+  #connections .cn-row p{margin-bottom:0}
+  #connections .cn-row button{margin-top:6px}
+  #connections ol{margin-top:16px}
+}

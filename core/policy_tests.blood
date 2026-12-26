@@ -1,0 +1,36 @@
+namespace cuehouse
+
+test "server health, preferences, latency and failover" {
+    let fast = source_key(1, 0, 0, 1, 1, 1)
+    let slow = source_key(1, 0, 0, 1, 1, 900)
+    let local = source_key(1, 0, 1, 1, 1, 0)
+    let wrong_language = source_key(1, 0, 1, 0, 1, 0)
+    let wrong_quality = source_key(1, 0, 0, 1, 0, 1)
+    let failed = source_key(0, 0, 1, 1, 1, 0)
+    let attempted = source_key(1, 1, 1, 1, 1, 0)
+    assert local < fast && fast < slow
+    assert slow < wrong_quality && wrong_quality < wrong_language
+    assert wrong_language < failed && failed < attempted
+    assert playable(slow) == 1 && playable(failed) == 0
+    assert playable(attempted) == 0 && playable(0) == 0
+    assert playable(source_key(1, 0, 0, 0, 0, 4294967296)) == 1
+}
+
+test "resolution before AVC before descending seed count" {
+    assert release_key(1080, 0, 0) < release_key(720, 1, 2147483647)
+    assert release_key(720, 0, 0) < release_key(2160, 1, 1)
+    assert release_key(2160, 0, 0) < release_key(480, 1, 1)
+    assert release_key(1080, 1, 0) < release_key(1080, 0, 9999)
+    assert release_key(1080, 1, 2) < release_key(1080, 1, 1)
+}
+
+test "an early end preserves fractional progress" {
+    assert progress(8.5, 10.0, 1) == 1
+    assert resume(8.5, 10.0, 0) == 8.5
+    assert progress(9.0, 10.0, 1) == 2
+    assert progress(10.0, 10.0, 0) == 1
+    assert resume(9.0, 10.0, 1) == 0.0
+    assert progress(0.0, 604801.0, 0) == 0
+    assert progress(11.0, 10.0, 0) == 0
+    assert resume(-1.0, 10.0, 0) == 0.0
+}

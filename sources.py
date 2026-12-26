@@ -96,7 +96,7 @@ def _read(address, limit):
             if 300 <= code < 400:
                 raise Hold("This URL redirects. Enter the final HTTPS feed URL.")
             if code in (401, 403):
-                raise Hold("Source refused access. Check the feed URL and API key.")
+                raise Hold(f"Source refused access (HTTP {code}). Check the feed URL and API key.")
             if code == 429:
                 raise Hold("Source rate limit reached. Wait before retrying.")
             require(code == 200, f"Source returned HTTP {code}. Check the feed endpoint.")
@@ -110,7 +110,9 @@ def _read(address, limit):
         raise Hold("Source timed out. Retry in a few minutes.") from None
     except socket.gaierror:
         raise Hold("Could not resolve the source. Check the hostname.") from None
-    except ssl.SSLError:
+    except ssl.SSLError as error:
+        if getattr(error, "reason", None) == "WRONG_VERSION_NUMBER":
+            raise Hold("This address did not respond over HTTPS. Check the feed hostname and HTTPS endpoint.") from None
         raise Hold("The source TLS connection failed. Check its HTTPS certificate.") from None
     except (http.client.HTTPException, OSError, ValueError):
         raise Hold("Could not read the source. Check the URL and try again.") from None

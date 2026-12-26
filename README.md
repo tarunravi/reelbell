@@ -2,6 +2,14 @@
 
 A private movie and series library with one backend for the web app, command line and MCP. Cuehouse reads user-configured sources directly, monitors requests, checks files, controls its own transfers and plays local and online video. qBittorrent is the only external service needed for transfers. No indexer manager or separate movie, TV or playback server is required.
 
+## Apps and setup
+
+- Open the [web launcher](https://cuehouse.tarunravi.com/) after starting the private server. The public host serves a fixed set of static assets. It does not proxy your library.
+- [Mac](desktop/README.md) uses Blood for server and playback decisions with SwiftUI, WebKit and native keyboard controls.
+- [Roku](roku/README.md) uses a native SceneGraph player for library files. Install the [developer ZIP](https://cuehouse.tarunravi.com/cuehouse-roku.zip) and enable the [private TV gateway](TV.md) on a trusted LAN. TV pairing and playback use cleartext HTTP.
+- Open **Settings → Connections** to test the configured qBittorrent 5 Web UI, check VPN and feed health, or issue a short-lived TV pairing code. Keep the Web UI port separate from the torrent peer port. Change the client endpoint on the server while idle and restart to avoid redirecting an in-flight request.
+- The optional [Blood library](core/README.md) ranks streams and releases and validates progress. The server reports the active engine in the `policy` field of `/healthz`. Python provides the fallback. The server, browser and Roku still use Python, JavaScript and BrightScript respectively.
+
 ## Try it
 
 Use Linux with Python 3.11+, procfs, FFmpeg and ffprobe on PATH. FFmpeg needs libx264 and AAC. Provide read-only movies/ and tv/ folders. The local library works without a download client or feeds.
@@ -64,7 +72,9 @@ Only request media you have permission to acquire. See [Agent tools](AGENTS-API.
 
 | Variable | Purpose |
 | --- | --- |
-| HOST, PORT | Defaults to 127.0.0.1 and 19248. Browser requests must use localhost, 127.0.0.1 or [::1]. |
+| HOST, PORT | Defaults to 127.0.0.1 and 19248. Browser requests must use cuehouse.localhost, localhost, 127.0.0.1 or [::1]. |
+| CUEHOUSE_TV_HOST | Optional private LAN IPv4 for the paired Roku gateway on 19250. Off by default. Use only on trusted networks. |
+| CUEHOUSE_CORE_LIB | Optional path to the architecture-specific Blood shared library. An empty value forces Python. |
 | MEDIA_ROOT | /media, read-only. A folder per film or show and S01E02 filenames work best. |
 | DATA_DIR | ./state in Python or /data in the container. Use private persistent storage. |
 | QBIT_URL | Trusted qBittorrent WebUI base URL. Requires v5 for file transfers and v5.3 for magnet metadata. |
@@ -96,6 +106,8 @@ GET /healthz checks the process and scan timestamp. GET /api/home contains local
 
 | Action | Input |
 | --- | --- |
+| connection_status, connection_test | empty object, checks configured server only |
+| tv_status, tv_code, tv_revoke | empty object, see [TV pairing](TV.md) |
 | search | query |
 | stream_anime, screen | query for catalog metadata |
 | episode_page | title and episode |
@@ -117,4 +129,4 @@ node --check static/app.js
 node test_browser.cjs
 ```
 
-Tests generate synthetic media, use temporary storage and simulate feeds and transfers. They require FFmpeg with libx265 for the HEVC case. The DM Sans and Bodoni Moda fonts are bundled under the SIL Open Font License. See static/fonts for the license texts.
+Tests generate synthetic media, use temporary storage and simulate feeds and transfers. They require FFmpeg with libx265 for the HEVC case. The DM Sans and Manrope fonts are bundled under the SIL Open Font License. See static/fonts for the license texts.

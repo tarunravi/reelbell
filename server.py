@@ -9,6 +9,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import media
+import tv
+import core
 import hls_relay
 import stream_client
 from cuehouse import Cuehouse
@@ -80,8 +82,14 @@ class Handler(BaseHTTPRequestHandler):
     def request_ok(self):
         host = self.headers.get("Host")
         origin = self.headers.get("Origin")
+        # An explicit launcher click can load only the public HTML shell.
+        # Requests for media, state and actions must originate in the local app.
+        launcher = (self.command == "GET" and self.path == "/" and not origin
+                    and self.headers.get("Sec-Fetch-Dest") == "document"
+                    and self.headers.get("Sec-Fetch-Mode") == "navigate"
+                    and self.headers.get("Sec-Fetch-User") == "?1")
         return (len(self.headers.get_all("Host", [])) == 1 and host in self.server.hosts
-                and self.headers.get("Sec-Fetch-Site", "none") in ("none", "same-origin")
+                and (launcher or self.headers.get("Sec-Fetch-Site", "none") in ("none", "same-origin"))
                 and (origin == "http://" + host or (not origin and self.command != "POST")))
 
     def dispatch(self):
@@ -105,7 +113,7 @@ class Handler(BaseHTTPRequestHandler):
                 asset = ASSETS[path]
                 return self.send(asset.read_bytes(), mimetypes.guess_type(asset)[0] or "application/octet-stream")
             if path == "/healthz":
-                return self.send(dict(ok=True, scanned=app.scanned))
+                return self.send(dict(ok=True, scanned=app.scanned, policy="blood" if core.active() else "python"))
             if path == "/api/home":
                 return self.send(app.home())
             if path == "/api/streams":
@@ -237,5 +245,6 @@ if __name__ == "__main__":
     os.umask(0o077)
     app = Cuehouse()
     server = Server((os.getenv("HOST", "127.0.0.1"), int(os.getenv("PORT", "19248"))), app)
+    app.tv = tv.start(app)
     app.run()
     server.serve_forever()

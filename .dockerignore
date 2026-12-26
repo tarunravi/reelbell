@@ -1,5 +1,7 @@
 *
 !*.py
+!core/
+!core/__init__.py
 !static/
 !static/**
 test*.py

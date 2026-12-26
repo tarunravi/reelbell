@@ -1,0 +1,5 @@
+{
+  "files": ["manifest", "components/**/*", "source/**/*", "images/**/*", "fonts/**/*"],
+  "createPackage": false,
+  "copyToStaging": false
+}

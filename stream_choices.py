@@ -5,6 +5,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
+import core
 from hls_relay import check_playlist
 from manifest import words
 from picks import rank_releases, SEASON
@@ -186,7 +187,7 @@ class StreamChoices:
             current.update((item["id"], item["title"]) for item in (snapshot() if snapshot else indexed))
         rows = [dict(row, **results[row["id"]]) for row in selected
                 if current.get(row["id"]) == row["title"]]
-        rows.sort(key=lambda row: (not row["ok"], row["ms"] or 0, row["source"].casefold()))
+        rows = core.order_sources(rows)
         message = ""
         if not rows:
             message = "The stream list changed. Check again."
