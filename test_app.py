@@ -129,7 +129,7 @@ class Tests(unittest.TestCase):
         secret = state / "secret"
         secret.write_text("private-value")
         env = dict(MEDIA_ROOT=str(self.root), INCOMING_ROOT=str(state), DATA_DIR=str(state),
-                   QBIT_SAVE_PATH="/private", QBIT_URL=self.url, RADARR_URL=self.url,
+                   QBIT_SAVE_PATH="/private", QBIT_URL=self.url, QBIT_TRUST_LOOPBACK="0", RADARR_URL=self.url,
                    PROWLARR_URL=self.url, SONARR_URL="")
         for field in ["PROWLARR_API_KEY", "RADARR_API_KEY", "QBIT_USERNAME", "QBIT_PASSWORD"]:
             env[field + "_FILE"] = str(secret)
@@ -161,6 +161,18 @@ class Tests(unittest.TestCase):
                 self.assertNotIn(private, payload)
             return json.loads(payload)
         return payload
+
+    def test_trusted_local_client(self):
+        with patch.dict(os.environ, QBIT_TRUST_LOOPBACK="1", QBIT_USERNAME_FILE="", QBIT_PASSWORD_FILE=""):
+            self.assertEqual(self.app.queue(), {"state": "Connected", "rows": []})
+            self.assertEqual(self.calls, ["/api/v2/app/version", "/api/v2/torrents/info"])
+            self.app.q.base = "https://example.invalid"
+            with self.assertRaises(Hold):
+                self.app.queue()
+            self.assertEqual(len(self.calls), 2)
+        self.app.q.base = self.url
+        self.app.queue()
+        self.assertIn("/api/v2/auth/login", self.calls)
 
     def test_origin_and_csrf(self):
         self.request("/api/home", status=403, Host="other.invalid")

@@ -130,6 +130,15 @@ class Qbit(Client):
         self.lock = threading.Lock()
 
     def login(self):
+        if os.getenv("QBIT_TRUST_LOOPBACK") == "1":
+            address = url.urlsplit(self.base)
+            require(address.scheme in {"http", "https"} and address.hostname in {"127.0.0.1", "::1"}
+                    and address.username is None and not address.query and not address.fragment,
+                    "Local client mode requires a loopback address")
+            # Only use this with a client already configured to trust local callers.
+            # Its API still decides whether each request is authorized.
+            self.check_version()
+            return
         require(self.call("/api/v2/auth/login", {"username": self.secret("USERNAME"),
                 "password": self.secret("PASSWORD")}, raw=True).strip() == b"Ok.", "Client login failed")
 

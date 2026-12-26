@@ -44,6 +44,7 @@ The image runs as UID/GID 65532. Allow that identity to read media and secret mo
 | SONARR_URL, SONARR_API_KEY_FILE | Optional Sonarr base URL and key file |
 | PROWLARR_URL, PROWLARR_API_KEY_FILE | Optional Prowlarr base URL and key file |
 | QBIT_URL, QBIT_USERNAME_FILE, QBIT_PASSWORD_FILE | Optional qBittorrent WebUI base URL and two separate credential files |
+| QBIT_TRUST_LOOPBACK | Optional. Set to 1 only if the existing WebUI already trusts local callers and shares this host. Requires a literal 127.0.0.1 or [::1] URL. Skips the credential files and checks the client version directly. |
 | QBIT_SAVE_PATH | /downloads/downloads/reelbell in the client's filesystem |
 | INCOMING_ROOT | /incoming, read-only view of exactly QBIT_SAVE_PATH |
 
