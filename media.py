@@ -110,13 +110,15 @@ def inspect(entry, verify=False):
 
 
 def stream(f, start, copy):
-    cmd = ["ffmpeg", "-nostdin", *source(f, start), "-map", "0:v:0", "-map", "0:a:0?"]
+    # Small fragments and a short lookahead get the first frames to the viewer
+    # promptly without disabling B-frames or raising the stream bitrate sharply.
+    cmd = ["ffmpeg", "-nostdin", "-filter_threads", "2", *source(f, start), "-map", "0:v:0", "-map", "0:a:0?"]
     cmd += (["-c:v", "copy"] if copy else
             ["-vf", "scale=w='min(1920,iw)':h=-2,format=yuv420p", "-c:v", "libx264",
-             "-preset", "veryfast", "-threads", "3", "-crf", "21", "-g", "48"])
+             "-preset", "veryfast", "-threads", "3", "-rc-lookahead", "3", "-crf", "21", "-g", "48"])
     return subprocess.Popen(cmd + ["-c:a", "aac", "-ac", "2", "-movflags",
                             "frag_keyframe+empty_moov+default_base_moof", "-frag_duration",
-                            "2000000", "-f", "mp4", "pipe:1"], pass_fds=(f.fileno(),),
+                            "400000", "-flush_packets", "1", "-f", "mp4", "pipe:1"], pass_fds=(f.fileno(),),
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
 

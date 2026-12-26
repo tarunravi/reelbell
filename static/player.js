@@ -54,7 +54,7 @@ const openPlayer = (() => {
     settings(false)
     failure.hidden = false
     failure.querySelector('p').textContent = message
-    control('fallback').hidden = !current.info || current.encode
+    control('fallback').hidden = !current.info || current.encode || current.remote
     screen.classList.add('failed')
     wake()
   }
@@ -67,6 +67,7 @@ const openPlayer = (() => {
   }
   function drawTime(at) {
     const duration = current.info.duration
+    if(!duration)return
     let buffered = 0
     for(let i=0;i<video.buffered.length;i++) {
       if(video.buffered.start(i)<=video.currentTime+.25)buffered=video.buffered.end(i)+current.offset
@@ -92,7 +93,7 @@ const openPlayer = (() => {
       button.setAttribute('aria-pressed',String(Number(button.dataset.rate)===rate))
   }
   function save() {
-    if(!current?.info || !current.started || !failure.hidden)return
+    if(!current?.info || current.entry.id==='sample' || !current.started || !failure.hidden)return
     const id = current.entry.id, duration = current.info.duration
     const done = video.ended && position()>=duration-1
     const at = done?duration:position()
@@ -135,6 +136,7 @@ const openPlayer = (() => {
     catch(e){
       if(source!==video || e.name==='AbortError')return
       if(e.name==='NotAllowedError'){buffering(false);drawTransport()}
+      else if(current.remote)error('The stream couldn’t start. Check the VPN and use a direct MP4 link with seeking enabled.')
       else error('This video didn’t start. Try again or check the file in your library.')
     }
   }
@@ -154,15 +156,28 @@ const openPlayer = (() => {
     buffering(true)
     settings(false)
     control('compat').setAttribute('aria-pressed',String(encode))
-    seek.disabled=false
-    seek.max=info.duration
-    find('.total').textContent=stamp(info.duration)
+    control('compat').hidden=!!current.remote
+    seek.disabled=!info.duration
+    seek.max=info.duration || 1
+    find('.total').textContent=info.duration?stamp(info.duration):'–:––'
     setSpeed(speed)
     drawTime(at)
     drawSound()
     drawTransport()
     const listen=(event,handler)=>video.addEventListener(event,handler,{signal:events.signal})
     listen('loadedmetadata',()=>{
+      if(current.remote){
+        if(!Number.isFinite(video.duration) || video.duration<=0 || video.duration>604800){
+          video.pause()
+          error('This link needs a seekable MP4 file.')
+          return
+        }
+        info.duration=video.duration
+        seek.max=info.duration
+        seek.disabled=false
+        find('.total').textContent=stamp(info.duration)
+        at=at>=info.duration?0:target(at)
+      }
       if(direct && at)video.currentTime=at
       video.playbackRate=speed
       current.pending=null
@@ -193,23 +208,23 @@ const openPlayer = (() => {
         save()
       }
     })
-    listen('error',()=>error('The video couldn’t load. Check the connection or try again.'))
+    listen('error',()=>error(current.remote?'The stream couldn’t start. Check the VPN and use a direct MP4 link with seeking enabled.':'The video couldn’t load. Check the connection or try again.'))
     listen('timeupdate',()=>{
       if(!dragging)drawTime(position())
       if(Date.now()-lastWrite>10000)save()
     })
     listen('seeked',()=>{if(video.paused)save()})
     listen('progress',()=>{if(!dragging)drawTime(position())})
-    video.src=direct?'/play/'+entry.id:'/stream/'+entry.id+'?start='+at+(encode||at>0?'&encode=1':'')
+    video.src=current.remote?'/watch/'+entry.id:direct?'/play/'+entry.id:'/stream/'+entry.id+'?start='+at+(encode||at>0?'&encode=1':'')
     if(autoplay)play()
   }
   async function open(entry, start) {
     if(current){save();release()}
     modal.close()
-    const session=current={entry,start,encode:false}
+    const session=current={entry,start,encode:false,remote:entry.kind==='Stream'}
     const episode=/^S(\d+)E(\d+)$/i.exec(entry.episode)
     const subtitle=episode?'Season '+Number(episode[1])+'  ·  Episode '+Number(episode[2]):[entry.kind,entry.year].filter(Boolean).join('  ·  ')
-    find('.playing-title small').textContent=subtitle
+    find('.playing-title small').textContent=session.remote?'Streaming · VPN':subtitle
     find('#now-playing').textContent=entry.title
     const next=episode && items.find(row=>{
       if(row.title!==entry.title || row.kind!==entry.kind || row.year!==entry.year)return false
@@ -236,6 +251,11 @@ const openPlayer = (() => {
     if(!theater.open)theater.showModal()
     screen.focus({preventScroll:true})
     try{
+      if(session.remote){
+        session.info={direct:true,duration:0}
+        load(start,true)
+        return
+      }
       const info=await api('probe/'+entry.id)
       if(current!==session || !theater.open)return
       if(!Number.isFinite(info.duration)||info.duration<=0)throw Error('No duration')
@@ -246,7 +266,7 @@ const openPlayer = (() => {
     }
   }
   function jump(at) {
-    if(!current?.info || !failure.hidden)return
+    if(!current?.info?.duration || !failure.hidden)return
     at=target(at)
     wake()
     current.pending=at
@@ -293,7 +313,7 @@ const openPlayer = (() => {
     preview.style.setProperty('--at',percent(fraction))
     preview.querySelector('b').textContent=stamp(at)
     const url='/frame/'+current.entry.id+'?at='+at
-    if(url===wanted)return
+    if(current.remote || url===wanted)return
     wanted=url
     preview.querySelector('span').replaceChildren()
     clearTimeout(frameTimer)
@@ -349,7 +369,7 @@ const openPlayer = (() => {
   }
   function changeMode(encode){
     if(!current?.info)return
-    const at=video.ended?0:target(position())
+    const at=current.remote && !current.info.duration?current.start:video.ended?0:target(position())
     current.encode=encode
     load(at,!video.paused || !failure.hidden || video.ended)
   }
@@ -416,6 +436,7 @@ const openPlayer = (() => {
     clearTimeout(noteTimer)
     if(document.fullscreenElement===screen)document.exitFullscreen().catch(()=>{})
     // Update cards in place so closing the player keeps the viewer's search and scroll.
+    if(page()==='streaming' && $('#stream-collection'))$('#stream-collection').innerHTML=streamCollection()
     if(page()==='search'){
       for(const cardEl of main.querySelectorAll('#local .card')){
         const e=item(cardEl.dataset.id)

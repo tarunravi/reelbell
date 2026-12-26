@@ -27,6 +27,14 @@ Select **Play** or **Resume** to open the full-window player. Move the pointer o
 - **M** toggles sound. **F** or a double-click on the picture toggles fullscreen where supported. **Esc** backs out of settings, fullscreen or the player.
 - Playback progress is shared across devices. The preview worker reads one frame at a time from the local file and stores no thumbnails. If it is busy, the time remains visible. Seeking in a fragmented stream uses CPU encoding for an accurate start.
 
+## Streaming through a VPN
+
+Open **Streaming** to check the tunnel, play the [MDN flower sample](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/video), or add a direct HTTPS MP4 or RSS/Atom feed you have permission to use. The feed needs MP4 enclosures on the same host. Use final URLs without redirects, and choose browser-compatible video with byte ranges. URLs, including any signed query, are kept in private server storage. Remove the source when you no longer need it. Search shows matching videos alongside local results. Online playback never starts a torrent.
+
+**Check sites** makes a short HTTPS request to each listed page. This only tests page availability. **Find providers** queries AniList for episode listings on demand. Neither operation retrieves episodes or signs into another site.
+
+The optional VPN reader runs separately from the app. Give it an accepted Unix stream socket as file descriptor 0 in a Linux network namespace with an active VPN and a firewall that blocks direct public egress. Run `python3 -B vpn_stream.py` as a nonroot user once per connection, for example with a systemd socket using `Accept=yes` and a service using `StandardInput=socket`. Keep the socket private to the app and limit concurrent processes. Set `CUEHOUSE_VPN_DEVICE` on the reader to the tunnel interface (default `tun0`). The reader binds both Cloudflare DNS over HTTPS and verified HTTPS requests to that interface. Set `CUEHOUSE_VPN_SOCKET` in the web app to the socket path. An absent reader blocks online streaming. The local library works independently. Existing download feed polling, client traffic and other applications retain their own network settings.
+
 ## Find and request
 
 1. Add your own public HTTPS RSS, Atom or Torznab feeds in **Sources**. Use Test, Refresh, Pause or Replace feed to fix an error. No sources are bundled. Secrets stay on the server after setup. Standard HTTPS on port 443 is required. Cross-site downloads, redirect chains, private addresses and invalid certificates are rejected. A failed poll keeps the last good snapshot and backs off from one minute to about an hour. Successful checks repeat every 15 minutes.

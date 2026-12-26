@@ -323,6 +323,17 @@ s.serve_forever()
       await exercise(browser,'http://127.0.0.1:'+port,width)
     }
     await touchPlayer(browser,'http://127.0.0.1:'+port)
+    const local='http://cuehouse.localhost:'+port
+    const page=await browser.newPage()
+    await page.goto(local+'/#streaming')
+    await page.getByText('VPN unavailable',{exact:true}).waitFor()
+    assert(await page.evaluate(async()=>{
+      const result=await api('stream_check',{})
+      return result.vpn===false && result.sites.length>0
+    }))
+    await page.close()
+    console.log('PASS local hostname and closed VPN')
+    await require('./test_streaming.cjs')(browser,'http://127.0.0.1:'+port)
   } finally {
     await browser?.close()
     if(server&&server.exitCode===null){server.kill();await once(server,'exit')}

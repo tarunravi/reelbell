@@ -3,11 +3,13 @@ import mimetypes
 import os
 import re
 import secrets
+import select
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import media
+import stream_client
 from cuehouse import Cuehouse
 from services import Hold, require
 
@@ -34,7 +36,7 @@ class Server(ThreadingHTTPServer):
     def __init__(self, address, app):
         self.app = app
         super().__init__(address, Handler)
-        self.hosts = {f"{host}:{port}" for host in ("localhost", "127.0.0.1", "[::1]")
+        self.hosts = {f"{host}:{port}" for host in ("localhost", "cuehouse.localhost", "127.0.0.1", "[::1]")
                       for port in (self.server_port, 19248)}
 
     def handle_error(self, *args):
@@ -104,6 +106,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(dict(ok=True, scanned=app.scanned))
             if path == "/api/home":
                 return self.send(app.home())
+            if path == "/api/streams":
+                return self.send(app.stream_list())
+            if path == "/api/stream_status":
+                return self.send(app.directory.status())
+            if path == "/watch/sample":
+                return stream_client.video(self, "https://developer.mozilla.org/shared-assets/videos/flower.mp4")
+            remote = re.fullmatch(r"/watch/([0-9a-f]{32})", path)
+            if remote:
+                return stream_client.video(self, app.streams.resolve(remote[1]))
             if path == "/api/queue":
                 return self.send(app.queue())
             if path == "/api/requests":
@@ -142,7 +153,8 @@ class Handler(BaseHTTPRequestHandler):
                 params = urllib.parse.parse_qs(u.query)
                 start = float(params.get("start", [0])[0])
                 require(0 <= start <= info["duration"], "Invalid time")
-                require(media.SLOTS.acquire(False), "Both players are busy")
+                # A rapid seek may reach us while the last encoder is being reaped.
+                require(media.SLOTS.acquire(timeout=0.2), "Both players are busy")
                 try:
                     return self.stream(f, start, info["copy"] and "encode" not in params)
                 finally:
@@ -182,7 +194,17 @@ class Handler(BaseHTTPRequestHandler):
             return
         proc = media.stream(f, start, copy)
         try:
-            while data := proc.stdout.read1(65536):
+            # A seek can close the browser socket before FFmpeg emits even its
+            # first fragment. Watch both descriptors so the next seek has a slot.
+            ready = select.poll()
+            ready.register(self.connection, select.POLLRDHUP)
+            ready.register(proc.stdout, select.POLLIN)
+            while events := ready.poll(self.timeout * 1000):
+                if any(fd == self.connection.fileno() for fd, _ in events):
+                    return
+                data = proc.stdout.read1(65536)
+                if not data:
+                    return
                 self.wfile.write(data)
         finally:
             proc.kill()

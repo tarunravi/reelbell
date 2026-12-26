@@ -187,6 +187,29 @@ class Tests(unittest.TestCase):
         self.request("/api/scan", {})
         self.request("/../server.py", status=404)
 
+    def test_stream_routes_are_private_and_separate(self):
+        # Exercise both the Mac-specific address and the original loopback origin.
+        hostname = "cuehouse.localhost:19248"
+        headers = {"Host": hostname, "Origin": "http://" + hostname, "Sec-Fetch-Site": "same-origin"}
+        self.request("/api/home", Host="unrelated.localhost:19248", status=403)
+        self.request("/api/home", Host=hostname, Origin="http://localhost:19248", status=403)
+        private = "https://video.invalid/a.mp4?token=private-value"
+        result = self.request("/api/stream_add", dict(name="Film", kind="video", url=private), **headers)
+        listing = self.request("/api/home", **headers)["streams"]
+        self.assertEqual(self.request("/api/streams"), listing)
+        ident = listing["items"][0]["id"]
+        self.assertEqual(self.app.streams.resolve(ident), private)
+        with patch.dict(os.environ, CUEHOUSE_VPN_SOCKET=""):
+            self.assertFalse(self.request("/api/stream_status")["vpn"])
+            self.request("/watch/" + ident, status=409)
+            self.request("/watch/sample", status=409)
+        self.request("/api/progress", dict(id=ident, position=2, duration=10, done=False))
+        self.request("/api/stream_remove", dict(id=result["id"]), **headers)
+        self.request("/watch/" + ident, status=409)
+        self.assertEqual(self.request("/api/streams"), {"items": [], "sources": []})
+        self.assertEqual(self.calls, [])
+        self.assertFalse(self.app.store.all("jobs"))
+
     def test_media(self):
         self.assertTrue(self.request("/healthz")["ok"])
         data = self.clip.read_bytes()
@@ -199,7 +222,7 @@ class Tests(unittest.TestCase):
         self.assertFalse(self.request("/api/probe/"+tv)["direct"])
         for suffix in ["", "?encode=1&start=0.25"]:
             output = self.request("/stream/"+tv+suffix)
-            self.assertIn(b"moof", output)
+            self.assertGreaterEqual(output.count(b"moof"), 3)
             subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", "-", "-f", "null", "-"],
                            input=output, check=True)
         self.request("/api/progress", dict(id=tv, position=1, duration=2, done=False))
@@ -208,6 +231,28 @@ class Tests(unittest.TestCase):
         self.assertIn(tv, other.home()["saved"])
         self.assertEqual(other.home()["history"][tv]["position"], 1)
         other.store.db.close()
+
+    def test_disconnect_releases_encoder_before_first_frame(self):
+        # One slot makes a replacement request depend on the cancelled worker.
+        slots = threading.BoundedSemaphore(1)
+        path = "/stream/" + self.movie + "?encode=1"
+        with patch.object(media, "SLOTS", slots):
+            with subprocess.Popen(["sleep", "20"], stdout=subprocess.PIPE) as stalled:
+                try:
+                    with patch.object(media, "stream", return_value=stalled) as encoder:
+                        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+                        conn.request("GET", path)
+                        with conn.getresponse() as response:
+                            self.assertEqual(response.status, 200)
+                            self.request(path, status=409)
+                        conn.close()
+                        encoder.assert_called_once()
+                        self.assertTrue(slots.acquire(timeout=2), "Cancelled encoder retained its slot")
+                        slots.release()
+                        self.assertIsNotNone(stalled.poll())
+                finally:
+                    stalled.kill()
+            self.assertIn(b"moof", self.request(path))
 
     def test_timeline_frames(self):
         for ident in self.app.library:

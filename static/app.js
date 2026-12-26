@@ -258,7 +258,7 @@ function local(){
   const query=$('#find input').value.trim().toLowerCase()
   const match=text=>text.toLowerCase().replace(/[._-]/g,' ').includes(query.replace(/[._-]/g,' '))
   const rows=items.filter(e=>match(e.title+' '+e.episode))
-  $('#local').innerHTML=query&&rows.length?section('In your library',grid(rows)):''
+  $('#local').innerHTML=(query&&rows.length?section('In your library',grid(rows)):'')+streamingMatches(query)
   const recent=query.length>=2?state.recent.filter(r=>match(r.title)):[]
   $('#remote').innerHTML=recent.length?section('Recent matches',releases(recent.slice(0,20))):''
 }
@@ -305,8 +305,9 @@ async function refresh(){
     if(selected)a.setAttribute('aria-current','page')
     else a.removeAttribute('aria-current')
   })
-  const screens={library,discover,queue,sources,search}
+  const screens={library,streaming,discover,queue,sources,search}
   main.innerHTML=Object.hasOwn(screens,page())?screens[page()]():home()
+  if(page()==='streaming')initStreaming().catch(fail)
   if($('#client')) client()
   if($('#find')){
     $('#find input').oninput=local

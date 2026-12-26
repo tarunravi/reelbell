@@ -12,6 +12,8 @@ import time
 from pathlib import Path
 
 import media
+from streams import Streams
+from stream_client import Directory, read_feed
 from manifest import manifest, words
 from services import Hold, Qbit, key, label, require
 from sources import Sources
@@ -60,6 +62,8 @@ class Cuehouse:
         self.save = os.getenv("QBIT_SAVE_PATH", "/downloads/downloads/reelbell").rstrip("/")
         self.store = Store(self.data)
         self.sources = Sources(self.store, adapters=ADAPTERS)
+        self.streams = Streams(self.store, read_feed)
+        self.directory = Directory(self.store)
         self.q = Qbit()
         self.library = {}
         self.offers = {}
@@ -251,6 +255,9 @@ class Cuehouse:
                 self.offers.pop(next(iter(self.offers)))
         return [dict(public(r), checkable=bool(r["route"])) for r in rows]
 
+    def stream_list(self):
+        return dict(sources=self.streams.list(), items=self.streams.items())
+
     def home(self):
         feeds = self.store.all("snapshots")
         recent = self.remember(self.recent()[:600])
@@ -261,7 +268,7 @@ class Cuehouse:
                 match = re.match(re.escape(words(show["title"])) + r" s(\d+)e(\d+)\b", title)
                 if match and int(match[1]) == show["season"] and int(match[2]) > show["after"]:
                     row["following"] = True
-        return dict(token=self.token, scanned=self.scanned, library=[public(e) for e in self.library.values()],
+        return dict(token=self.token, streams=self.stream_list(), scanned=self.scanned, library=[public(e) for e in self.library.values()],
                     history=self.store.all("history"), saved=self.store.all("saved"), follows=follows, recent=recent,
                     feeds={i: dict({k: v for k, v in f.items() if k != "rows"}, count=len(f["rows"]))
                            for i, f in feeds.items()},
@@ -334,6 +341,16 @@ class Cuehouse:
 
     def action(self, route, body):
         ident = str(body.get("id", ""))
+        if route == "stream_add":
+            return self.streams.add(body)
+        if route == "stream_refresh":
+            return self.streams.refresh(ident)
+        if route == "stream_remove":
+            return self.streams.remove(ident)
+        if route == "stream_check":
+            return self.directory.status(check=True)
+        if route == "stream_anime":
+            return self.directory.anime(body.get("query"))
         if route == "search":
             return self.remember(self.search(body.get("query")))
         if route.startswith("source_"):
@@ -347,7 +364,8 @@ class Cuehouse:
         if route == "confirm":
             return self.confirm(body["ticket"])
         if route == "progress":
-            require(ident in self.library, "Media unavailable")
+            if ident not in self.library:
+                self.streams.resolve(ident)
             p, d = float(body["position"]), float(body["duration"])
             require(0 <= p <= d <= 604800, "Invalid position")
             self.store.put("history", ident, dict(position=p, duration=d, updated=now(), done=body["done"] is True))
