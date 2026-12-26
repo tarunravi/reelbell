@@ -328,8 +328,8 @@ class Indexes:
                         item["captions"] = []
                         for _, lang, label in captions:
                             counts[lang] = number = counts.get(lang, 0) + 1
-                            name = label if number == 1 else f"{label} · {number}"
-                            item["captions"].append(dict(language=lang, label=name))
+                            track_name = label if number == 1 else f"{label} · {number}"
+                            item["captions"].append(dict(language=lang, label=track_name))
                     self.links.pop(ident, None)
                     self.links[ident] = (target, now + IDLE_SECONDS, link, item, captions)
                     results.append(item)

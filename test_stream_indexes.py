@@ -41,8 +41,11 @@ class IndexTests(unittest.TestCase):
         bad = [dict(track, url=v) for v in ("https://localhost/sub.vtt", "https://other.invalid/sub.vtt",
                                            "http://cdn.invalid/file.vtt", "https://cdn.invalid/playlist.m3u8")]
         self.read.return_value = data({"streams": [{"url": url, "subtitles": [
-            *bad, track, track, dict(track, lang="x & URL"), dict(track, url="https://cdn.invalid/alt.vtt")]}]})
-        item, = self.streams.index_items(SERIES)
+            *bad, track, track, dict(track, lang="x & URL"), dict(track, url="https://cdn.invalid/alt.vtt")]},
+            {"url": "https://cdn.invalid/second.m3u8", "name": "Other resolution"}]})
+        item, alternate = self.streams.index_items(SERIES)
+        self.assertEqual(item["source"], SOURCE["name"])
+        self.assertEqual(alternate["source"], SOURCE["name"])
         self.assertEqual(item["captions"], [dict(language="eng", label="English"),
                                             dict(language="eng", label="English · 2")])
         self.assertNotRegex(json.dumps(item), "private|invalid|spam|sig=")
