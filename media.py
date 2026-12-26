@@ -1,3 +1,4 @@
+from collections import OrderedDict
 import json
 import os
 import re
@@ -11,6 +12,17 @@ from services import key, label, require
 SLOTS = threading.BoundedSemaphore(2)
 ART = threading.BoundedSemaphore(2)
 PREVIEW = threading.Lock()
+CAPTIONS = threading.Lock()
+CAPTION_CACHE = OrderedDict()
+CAPTION_LIMIT = 2 * 1024 * 1024
+TEXT_CODECS = {"subrip", "ass", "ssa", "mov_text", "webvtt", "text"}
+LANGUAGES = {
+    "eng": "English", "jpn": "Japanese", "kor": "Korean", "chi": "Chinese", "zho": "Chinese",
+    "spa": "Spanish", "fra": "French", "fre": "French", "ger": "German", "deu": "German",
+    "ita": "Italian", "por": "Portuguese", "rus": "Russian", "hin": "Hindi", "tam": "Tamil",
+    "tel": "Telugu", "ara": "Arabic", "tha": "Thai", "ind": "Indonesian", "vie": "Vietnamese",
+    "tur": "Turkish", "dut": "Dutch", "nld": "Dutch", "pol": "Polish", "swe": "Swedish",
+}
 EP = re.compile(r"\bS(\d{1,3})E(\d{1,4})\b", re.I)
 
 
@@ -87,10 +99,80 @@ def run(f, cmd, timeout):
     return result.stdout
 
 
+def tracks(streams, kind):
+    rows = []
+    for i, stream in enumerate(s for s in streams if s["codec_type"] == kind):
+        if kind == "subtitle" and stream.get("codec_name") not in TEXT_CODECS:
+            continue
+        tags = stream.get("tags", {})
+        language = tags.get("language", "und").lower()
+        if not re.fullmatch(r"[a-z]{2,3}", language):
+            language = "und"
+        name = LANGUAGES.get(language, language.upper() if language != "und" else f"Track {i+1}")
+        disposition = stream.get("disposition", {})
+        flags = []
+        if kind == "audio":
+            channels = stream.get("channels")
+            if channels:
+                flags.append({1: "Mono", 2: "Stereo"}.get(channels, f"{channels} channels"))
+        if disposition.get("comment"):
+            flags.append("Commentary")
+        if disposition.get("forced"):
+            flags.append("Forced")
+        if disposition.get("hearing_impaired"):
+            flags.append("SDH")
+        if disposition.get("visual_impaired"):
+            flags.append("Description")
+        # Never send arbitrary embedded titles to the browser.
+        if kind == "subtitle" and re.search(r"\bsigns?\b", tags.get("title", ""), re.I):
+            flags.append("Signs")
+        rows.append(dict(index=i, language=language, label=" · ".join([name, *flags]),
+                         default=bool(disposition.get("default"))))
+    labels = [row["label"] for row in rows]
+    for row in rows:
+        if labels.count(row["label"]) > 1:
+            row["label"] += f" · {row['index'] + 1}"
+    return rows
+
+
+def audio_index(info, values):
+    if values is None:
+        return info.get("defaultAudio")
+    require(len(values) == 1 and re.fullmatch(r"[0-9]{1,4}", values[0])
+            and int(values[0]) < len(info["audio"]), "Audio track unavailable")
+    return int(values[0])
+
+
+def captions(entry, info, query):
+    match = re.fullmatch(r"track=([0-9]{1,4})", query)
+    require(match and any(s["index"] == int(match[1]) for s in info["subtitles"]), "Subtitle track unavailable")
+    index = int(match[1])
+    # Reuse a full track across seeks without keeping files open. Recheck file identity even on cache hits.
+    with opened(entry) as f:
+        cache_key = (*fingerprint(os.fstat(f.fileno())), index)
+        require(CAPTIONS.acquire(timeout=2), "Captions busy. Try again.")
+        try:
+            if cache_key in CAPTION_CACHE:
+                CAPTION_CACHE.move_to_end(cache_key)
+                return CAPTION_CACHE[cache_key]
+            data = run(f, ["ffmpeg", "-nostdin", *source(f), "-map", f"0:s:{index}",
+                           "-fs", str(CAPTION_LIMIT), "-f", "webvtt", "pipe:1"], 30)
+            require(data.startswith(b"WEBVTT") and b" --> " in data and len(data) < CAPTION_LIMIT,
+                    "Subtitle track unavailable")
+            CAPTION_CACHE[cache_key] = data
+            if len(CAPTION_CACHE) > 8:
+                CAPTION_CACHE.popitem(last=False)
+            return data
+        finally:
+            CAPTIONS.release()
+
+
 def inspect(entry, verify=False):
     with opened(entry) as f:
         report = json.loads(run(f, ["ffprobe", *source(f), "-show_entries",
-                                    "format=format_name,duration:stream=codec_type,codec_name,pix_fmt",
+                                    "format=format_name,duration:stream=codec_type,codec_name,pix_fmt,channels,width,height:"
+                                    "stream_tags=language,title:stream_disposition=default,forced,comment,attached_pic,"
+                                    "hearing_impaired,visual_impaired",
                                     "-of", "json"], 30))
         family = report["format"]["format_name"].split(",")[0]
         seconds = float(report["format"]["duration"])
@@ -99,20 +181,33 @@ def inspect(entry, verify=False):
         audio = [s["codec_name"] for s in streams if s["codec_type"] == "audio"]
         copy = video["codec_name"] == "h264" and video.get("pix_fmt") == "yuv420p"
         if verify:
-            require(family == ("mov" if entry["path"].suffix.lower() == ".mp4" else "matroska")
-                    and copy and audio == ["aac"] and len(streams) == 2 and 0 < seconds <= 43200,
-                    "Unexpected streams")
+            subtitles = [s for s in streams if s["codec_type"] == "subtitle"]
+            require(family == {".mp4": "mov", ".mkv": "matroska"}.get(entry["path"].suffix.lower())
+                    and 0 < seconds <= 43200
+                    and video["codec_name"] in {"h264", "hevc"}
+                    and video.get("pix_fmt") in {"yuv420p", "yuv420p10le"}
+                    and 0 < video["width"] <= 4096 and 0 < video["height"] <= 2160
+                    and not video.get("disposition", {}).get("attached_pic")
+                    and 1 <= len(audio) <= 8 and set(audio) <= {"aac", "ac3", "eac3", "opus", "flac"}
+                    and all(1 <= s["channels"] <= 8 for s in streams if s["codec_type"] == "audio")
+                    and len(subtitles) <= 16 and all(s["codec_name"] in TEXT_CODECS for s in subtitles)
+                    and len(streams) == 1 + len(audio) + len(subtitles), "Unexpected streams")
             run(f, ["ffmpeg", "-xerror", "-abort_on", "empty_output+empty_output_stream",
-                    *source(f), "-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-"], 7200)
+                    *source(f), "-map", "0:v:0", "-map", "0:a", "-map", "0:s?",
+                    "-c:s", "webvtt", "-f", "null", "-"], 7200)
             require(fingerprint(os.fstat(f.fileno())) == entry["incoming"], "File changed")
-        return dict(duration=seconds, copy=copy,
-                    direct=family == "mov" and copy and all(a == "aac" for a in audio))
+        sounds = tracks(streams, "audio")
+        default = next((s["index"] for s in sounds if s["default"]), 0 if sounds else None)
+        return dict(duration=seconds, copy=copy, audio=sounds, defaultAudio=default,
+                    subtitles=tracks(streams, "subtitle"),
+                    direct=family == "mov" and copy and audio in ([], ["aac"]))
 
 
-def stream(f, start, copy):
+def stream(f, start, copy, audio=None):
     # Small fragments and a short lookahead get the first frames to the viewer
     # promptly without disabling B-frames or raising the stream bitrate sharply.
-    cmd = ["ffmpeg", "-nostdin", "-filter_threads", "2", *source(f, start), "-map", "0:v:0", "-map", "0:a:0?"]
+    cmd = ["ffmpeg", "-nostdin", "-filter_threads", "2", *source(f, start), "-map", "0:v:0",
+           "-map", "0:a:0?" if audio is None else f"0:a:{audio}"]
     cmd += (["-c:v", "copy"] if copy else
             ["-vf", "scale=w='min(1920,iw)':h=-2,format=yuv420p", "-c:v", "libx264",
              "-preset", "veryfast", "-threads", "3", "-rc-lookahead", "3", "-crf", "21", "-g", "48"])

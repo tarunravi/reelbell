@@ -1,4 +1,5 @@
 """HTTPS for Cuehouse's separate streaming section. Runs unprivileged inside a VPN network namespace."""
+import html
 import http.client
 import ipaddress
 import json
@@ -8,10 +9,12 @@ import socket
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
+from itertools import zip_longest
 from pathlib import Path
+from urllib.parse import quote
 
 from sources import _address, _public
-from services import require, Hold, label
+from services import require, Hold, key, label
 from streams import FEED_LIMIT
 
 RANGE = re.compile(r"bytes=(?:\d{1,16}-\d{0,16}|-\d{1,16})")
@@ -130,28 +133,145 @@ def check_site(site):
     return dict(site, status=status, code=code, ms=round(1000 * (time.monotonic() - start)))
 
 
+COVER_BASE = "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/"
+COVER_FILE = re.compile(r"[A-Za-z0-9_-]{1,100}\.(?:jpg|jpeg|png|webp)")
+COVER_LIMIT = 2 * 1024 * 1024
+
+
+def cover(filename):
+    require(isinstance(filename, str) and COVER_FILE.fullmatch(filename))
+    return _picture(COVER_BASE + filename)
+
+
+def _picture(url):
+    with request(url) as response:
+        require(response.status == 200 and response.getheader("Content-Encoding", "identity") == "identity")
+        mime = response.headers.get_content_type()
+        require(mime in ("image/jpeg", "image/png", "image/webp"))
+        data = response.read(COVER_LIMIT + 1)
+        require(0 < len(data) <= COVER_LIMIT)
+        require((mime == "image/jpeg" and data.startswith(b"\xff\xd8\xff")) or
+                (mime == "image/png" and data.startswith(b"\x89PNG\r\n\x1a\n")) or
+                (mime == "image/webp" and data.startswith(b"RIFF") and data[8:12] == b"WEBP"))
+        return data, mime
+
+
+def plain(value, limit=140):
+    if not isinstance(value, str):
+        return ""
+    text = re.sub(r"<[^>]*>", " ", html.unescape(value))
+    return " ".join(text.split())[:limit]
+
+
+def anime_row(item):
+    if item.get("isAdult") is not False or type(item.get("id")) is not int:
+        return None
+    names = item.get("title") or {}
+    titles = [names.get(key) for key in ("english", "romaji", "native")] + (item.get("synonyms") or [])
+    titles = list(dict.fromkeys(filter(None, map(plain, titles))))
+    if not titles:
+        return None
+    address = (item.get("coverImage") or {}).get("large") or ""
+    filename = address.removeprefix(COVER_BASE)
+    poster = "/anime-cover/" + filename if address.startswith(COVER_BASE) and COVER_FILE.fullmatch(filename) else ""
+    status = item.get("status")
+    total = item.get("episodes")
+    upcoming = item.get("nextAiringEpisode") or {}
+    next_episode = upcoming.get("episode")
+    # An announced total is not a count of episodes released or playable.
+    aired = None
+    if status == "FINISHED":
+        aired = total
+    elif status == "NOT_YET_RELEASED":
+        aired = 0
+    elif status == "RELEASING" and isinstance(next_episode, int) and next_episode > 0:
+        aired = min(next_episode - 1, total) if total else next_episode - 1
+    counts = {}
+    for episode in item.get("streamingEpisodes") or []:
+        name = label(episode.get("site"))
+        if name and name != "Private entry":
+            counts[name] = counts.get(name, 0) + 1
+    return dict(id=item["id"], title=titles[0], aliases=titles[1:6], poster=poster,
+                year=item.get("seasonYear") or (item.get("startDate") or {}).get("year"),
+                season=item.get("season"), format=item.get("format"), status=status,
+                episodes=total, aired=aired, nextEpisode=next_episode, nextAt=upcoming.get("airingAt"),
+                score=item.get("averageScore"), synopsis=plain(item.get("description"), 540),
+                genres=[plain(g, 40) for g in (item.get("genres") or [])[:8]],
+                providers=[dict(name=k, count=v) for k, v in list(counts.items())[:8]])
+
+
 def anime(query):
     require(isinstance(query, str) and 2 <= len(query.strip()) <= 120 and label(query) == query)
     document = """query ($q: String!) {
-      Page(perPage: 6) { media(search: $q, type: ANIME, isAdult: false) {
-        title { english romaji } seasonYear streamingEpisodes { site }
+      Page(perPage: 10) { media(search: $q, type: ANIME, isAdult: false) {
+        id isAdult title { english romaji native } synonyms seasonYear startDate { year }
+        status format season episodes genres averageScore description(asHtml: false)
+        nextAiringEpisode { episode airingAt } coverImage { large } streamingEpisodes { site }
       } }
     }"""
     body = json.dumps({"query": document, "variables": {"q": query.strip()}}).encode()
     with request("https://graphql.anilist.co/", body=body) as response:
         require(response.status == 200)
         results = json.loads(response.read(512 * 1024))["data"]["Page"]["media"]
+    rows = [row for item in results[:10] if (row := anime_row(item))]
+    # Keep direct title matches first, followed by the series before spinoffs.
+    term = query.strip().casefold()
+    return sorted(rows, key=lambda r: (term != r["title"].casefold(), r["format"] not in ("TV", "TV_SHORT")))
+
+
+SCREEN_ID = re.compile(r"tt[0-9]{7,10}")
+
+
+def screen_cover(ident):
+    require(isinstance(ident, str) and SCREEN_ID.fullmatch(ident))
+    return _picture("https://images.metahub.space/poster/medium/" + ident + "/img")
+
+
+def _screen_matches(kind, query):
+    # Only title metadata. Ignore all supplied links, including artwork and playback URLs.
+    url = "https://v3-cinemeta.strem.io/catalog/" + kind + "/top/search=" + quote(query, safe="") + ".json"
+    try:
+        with request(url, timeout=5) as response:
+            require(response.status == 200 and response.headers.get_content_type() == "application/json")
+            matches = json.loads(response.read(1024 * 1024))["metas"]
+            require(isinstance(matches, list))
+    except (OSError, ValueError, KeyError, TypeError, Hold, http.client.HTTPException):
+        return None
     rows = []
-    for item in results[:6]:
-        title = item["title"]
-        counts = {}
-        for episode in item.get("streamingEpisodes") or []:
-            name = label(episode.get("site"))
-            if name and name != "Private entry":
-                counts[name] = counts.get(name, 0) + 1
-        rows.append(dict(title=label(title["english"] or title["romaji"]), year=item["seasonYear"],
-                         providers=[dict(name=k, count=v) for k, v in counts.items()]))
+    terms = re.findall(r"\w+", query.casefold())
+    for item in matches[:24]:
+        if not isinstance(item, dict) or item.get("type") != kind or item.get("isAdult"):
+            continue
+        ident = item.get("id")
+        title = plain(item.get("name"))
+        if not title or not isinstance(ident, str) or not SCREEN_ID.fullmatch(ident):
+            continue
+        year = re.match(r"\d{4}", str(item.get("releaseInfo")))
+        year = int(year[0]) if year else None
+        # Avoid unrelated fuzzy suggestions for a multi-word title.
+        if any(t not in title.casefold() and t != str(year) for t in terms):
+            continue
+        rows.append(dict(id=ident, title=title, aliases=[], poster="/screen-cover/" + key(ident),
+                         format=kind.upper(), year=year, status=None, season=None, score=None,
+                         episodes=None, aired=None, nextEpisode=None, nextAt=None, providers=[],
+                         genres=[], synopsis=plain(item.get("description"), 540)))
+        if len(rows) == 6:
+            break
     return rows
+
+
+def screen(query):
+    require(isinstance(query, str) and 2 <= len(query.strip()) <= 120 and label(query) == query)
+    query = query.strip()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        groups = list(pool.map(lambda kind: _screen_matches(kind, query), ("movie", "series")))
+    require(any(group is not None for group in groups))
+    # Preserve the source rankings for same-name films and series.
+    pairs = zip_longest(groups[0] or [], groups[1] or [])
+    rows = [row for pair in pairs for row in pair if row]
+    term = query.casefold()
+    rows.sort(key=lambda r: (r["title"].casefold() != term, not r["title"].casefold().startswith(term)))
+    return rows[:6]
 
 
 def video_meta(response, requested):
@@ -197,8 +317,22 @@ def serve(sock):
                 with ThreadPoolExecutor(max_workers=5) as pool:
                     sites = list(pool.map(check_site, sites))
             return send(sock, {"vpn": True, "sites": sites})
+        if op == "episode_page":
+            from watch_pages import episode_page
+            return send(sock, episode_page(payload["title"], payload["episode"]))
         if op == "anime":
             return send(sock, {"rows": anime(payload["query"])})
+        if op == "screen":
+            return send(sock, {"rows": screen(payload["query"])})
+        if op in ("cover", "screen_cover"):
+            if op == "cover":
+                data, mime = cover(payload["filename"])
+            else:
+                data, mime = screen_cover(payload["ident"])
+            send(sock, {"size": len(data), "mime": mime})
+            sent = True
+            sock.sendall(data)
+            return
         require(op in ("feed", "video"))
         span = payload.get("span") if op == "video" else None
         require(span is None or RANGE.fullmatch(span))

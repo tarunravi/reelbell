@@ -29,13 +29,25 @@ Select **Play** or **Resume** to open the full-window player. Move the pointer o
 
 ## Streaming through a VPN
 
-Open **Streaming** to check the tunnel, play the [MDN flower sample](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/video), or add a direct HTTPS MP4 or RSS/Atom feed you have permission to use. The feed needs MP4 enclosures on the same host. Use final URLs without redirects, and choose browser-compatible video with byte ranges. URLs, including any signed query, are kept in private server storage. Remove the source when you no longer need it. Search shows matching videos alongside local results. Online playback never starts a torrent.
+Open **Settings → Online video** to check the tunnel, play the [MDN flower sample](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/video), or add a direct HTTPS MP4 or RSS/Atom feed you have permission to use. The feed needs MP4 enclosures on the same host. Use final URLs without redirects, and choose browser-compatible video with byte ranges. URLs, including any signed query, are kept in private server storage. Remove the source when you no longer need it. Search shows matching videos alongside local results. Online playback never starts a torrent.
 
 **Check sites** tests a private list of landing pages through the VPN. It reads the start of each HTML page without executing scripts, following redirects, signing in or playing media. Results are cached for 60 seconds. Copying an address makes no network request. A browser visiting the address uses its own connection.
 
 To configure this optional list, put `sites.json` next to the deployed VPN reader's `vpn_stream.py`. Keep it outside the repository and readable by the reader. Use a JSON array of up to 20 rows, for example `[["Example", "Anime", "https://example.org/"]]`. Each row contains a display name, either `Anime` or `Movies`, and a public HTTPS page address. The app displays these addresses. Never include private links or credentials. A missing file leaves the directory empty.
 
 The optional VPN reader runs separately from the app. Give it an accepted Unix stream socket as file descriptor 0 in a Linux network namespace with an active VPN and a firewall that blocks direct public egress. Run `python3 -B vpn_stream.py` as a nonroot user once per connection, for example with a systemd socket using `Accept=yes` and a service using `StandardInput=socket`. Keep the socket private to the app and limit concurrent processes. Set `CUEHOUSE_VPN_DEVICE` on the reader to the tunnel interface (default `tun0`). The reader binds both Cloudflare DNS over HTTPS and verified HTTPS requests to that interface. Set `CUEHOUSE_VPN_SOCKET` in the web app to the socket path. An absent reader blocks online streaming. The local library works independently. Existing download feed polling, client traffic and other applications retain their own network settings.
+
+## Search and play
+
+Start typing a title in **Search**. Local matches appear immediately. The optional reader looks up anime through AniList and movies and series through Cinemeta, including their cover art, over the VPN. These services receive search terms. Select a poster to browse episodes. A green dot marks a local copy. The latest aired episode is selected when known. For a series without schedule data you can enter a season and episode. Choose audio and embedded text subtitles before playing a local file or in the player. Image subtitles are unsupported.
+
+**Download** checks the selected episode or movie against your configured sources. Ranked offers favor 1080p, AVC and higher reported seed counts. Cuehouse can try three eligible manifests before submitting one transfer. Choose an individual offer in the expanded list to pin the selection instead. Searching or opening a title never submits a transfer. **Settings** includes the Queue, Sources and Online video controls.
+
+### Optional Mac player
+
+For a site using `/watch/<title-slug>/ep-<number>` pages, put a private `watch.json` beside the reader. Example configuration is `{"name":"Studio","host":"studio.example.org","titlePrefix":"Watch"}`. The reader checks the page title for the series and exact episode. The watch button opens the provider's own player in an isolated Chrome window. Provider servers, languages, ads and permissions remain under the provider's control. A page match cannot establish that playback will work.
+
+Run `browser_tunnel.py` as an unprivileged process inside the VPN namespace, with a private listening Unix socket as stdin at `/run/cuehouse-browser/https.sock`. Only the SSH account should be able to connect. This optional transport permits public HTTPS on port 443 via the VPN. It does not terminate TLS. Never expose it as a public listener. On the Mac, run `mac_player.py` in the desktop session with `CUEHOUSE_WATCH_HOST` set to the exact configured host and `CUEHOUSE_SSH_HOST` set to your existing noninteractive SSH alias. The companion accepts requests only from the local app on port 19248. It opens a temporary profile through a per-window SSH tunnel and closes the tunnel on exit. No companion is required for local playback.
 
 ## Find and request
 
@@ -62,9 +74,9 @@ Only request media you have permission to acquire. See [Agent tools](AGENTS-API.
 
 Keep ordinary importers away from staging. The client must be able to create folders there. A one-file v1 MP4 or MKV manifest is required. Magnets are reduced to a v1 hash before qBittorrent retrieves metadata. A matching file name and exact size, when supplied, are checked. Only then is the job added stopped in a unique directory. The service checks ownership, path, file list, size, priority and zero progress before starting. Existing jobs are never started, stopped or deleted. External concurrent changes cannot be made atomic with the client API.
 
-Completed files must pass container, stream, size, link and decode checks before becoming playable from staging. The current completion policy requires H.264 video and AAC audio. Multi-file packs, archives, unsupported codecs and mismatched names require another release. There is no automatic file moving, renaming, cleanup or replacement of an existing copy. Run patched media decoders with resource limits and OS isolation. The client handles peer traffic independently.
+Completed files must pass container, stream, size, link and decode checks before becoming playable from staging. Verification allows one H.264 or HEVC video up to 4096×2160, one to eight AAC, AC3, EAC3, Opus or FLAC audio tracks and up to 16 text subtitle tracks. Attachments and data streams are rejected. Multi-file packs, archives, unsupported codecs and mismatched names require another release. There is no automatic file moving, renaming, cleanup or replacement of an existing copy. Run patched media decoders with resource limits and OS isolation. The client handles peer traffic independently.
 
-Local files are scanned about every two minutes. Compatible MP4 supports byte ranges. Other library media uses fragmented MP4 with remuxing or CPU transcoding. Two streaming workers can run at once. There is no HDR tone mapping, subtitle picker or automatic artwork eviction. A changed relative path starts new history. Existing installations can retain the previous SQLite filename. Reconfigure direct feeds when migrating from an older proxy-based installation.
+Local files are scanned about every two minutes. Compatible MP4 supports byte ranges. Other library media uses fragmented MP4 with remuxing or CPU transcoding. Two streaming workers can run at once. There is no HDR tone mapping or automatic artwork eviction. A changed relative path starts new history. Existing installations can retain the previous SQLite filename. Reconfigure direct feeds when migrating from an older proxy-based installation.
 
 ## Container
 
@@ -84,6 +96,10 @@ GET /healthz checks the process and scan timestamp. GET /api/home contains local
 | Action | Input |
 | --- | --- |
 | search | query |
+| stream_anime, screen | query for catalog metadata |
+| episode_page | title and episode |
+| picks | title and either year or season and episode |
+| download | same fields as picks, submits a single ranked request |
 | request | offerId or title with optional kind, year, season, episode and quality |
 | retry_request, cancel_request | request id |
 | source_add | name, url, kind and optional apiKey |

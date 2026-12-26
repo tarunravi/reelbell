@@ -15,7 +15,7 @@ function streamingMatches(query){
   const term=query.trim().toLowerCase()
   if(!term)return ''
   const matches=(state.streams?.items||[]).filter(row=>(row.title+' '+row.source).toLowerCase().includes(term))
-  return matches.length?section('Streaming',streamCards(matches),'<a href="#streaming">All streams →</a>'):''
+  return matches.length?section('Streaming',streamCards(matches),'<a href="#streaming">Manage →</a>'):''
 }
 
 function streamCollection(){
@@ -43,7 +43,7 @@ function streaming(){
     <div class="heading">
       <div>
         <div class="byline"><small>Watch online</small><span id="stream-vpn" role="status">${statusPill('Checking VPN','pending')}</span></div>
-        <h1>Streaming</h1>
+        <h1>Online video</h1>
         <p>Play MP4 links and video feeds only through your home VPN.</p>
       </div>
       <div class="actions">

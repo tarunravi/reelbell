@@ -18,6 +18,95 @@ const openPlayer = (() => {
   let idleTimer, spinnerTimer, noteTimer, clickTimer, seekTimer, lastWrite
   let writes = Promise.resolve(), events = new AbortController()
 
+  const languages=document.createElement('button')
+  languages.hidden=true
+  languages.dataset.cmd='languages'
+  languages.setAttribute('aria-controls','options')
+  languages.setAttribute('aria-expanded','false')
+  label(languages,'Audio and subtitles')
+  languages.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3Z M6 12h2m4 0h6M6 16h6m4 0h2"/></svg>'
+  control('settings').before(languages)
+  const tracks=document.createElement('div')
+  tracks.className='track-options'
+  options.append(tracks)
+  function drawTracks(){
+    const audio=current.info.audio||[], subs=current.info.subtitles||[]
+    languages.hidden=audio.length<2 && !subs.length
+    languages.classList.toggle('captioned',current.subtitle!=null)
+    tracks.replaceChildren()
+    if(languages.hidden)return
+    function group(name,key,list){
+      const box=document.createElement('div'), title=document.createElement('strong')
+      box.setAttribute('role','group')
+      box.setAttribute('aria-label',name)
+      title.textContent=name
+      box.append(title)
+      for(const row of list){
+        const button=document.createElement('button')
+        button.textContent=row.label
+        button.dataset[key]=row.index??'off'
+        button.setAttribute('aria-pressed',String(current[key]===row.index))
+        box.append(button)
+      }
+      tracks.append(box)
+    }
+    if(audio.length)group('Audio','audio',audio)
+    if(subs.length)group('Subtitles','subtitle',[{index:null,label:'Off'},...subs])
+  }
+  function showSubtitles(){
+    const old=video.querySelector('track')
+    if(old){
+      old.track.mode='disabled'
+      old.remove()
+    }
+    const selected=current.info.subtitles?.find(row=>row.index===current.subtitle)
+    if(!selected)return
+    const element=document.createElement('track')
+    element.kind='subtitles'
+    element.label=selected.label
+    element.srclang=selected.language
+    element.onload=()=>{
+      if(element.parentNode!==video)return
+      const track=element.track
+      // Each transcoded segment has its own zero. Keep cues spanning a seek.
+      if(current.offset){
+        for(const cue of Array.from(track.cues)){
+          if(cue.endTime<=current.offset)track.removeCue(cue)
+          else{
+            cue.startTime=Math.max(0,cue.startTime-current.offset)
+            cue.endTime-=current.offset
+          }
+        }
+      }
+      track.mode='showing'
+    }
+    element.onerror=()=>{
+      if(element.parentNode!==video)return
+      element.remove()
+      current.subtitle=null
+      drawTracks()
+      note('Subtitles couldn’t load. Try another track.')
+    }
+    element.src='/captions/'+current.entry.id+'?track='+selected.index
+    video.append(element)
+    element.track.mode='hidden'
+  }
+  function selectTrack(button){
+    if(button.dataset.audio!==undefined){
+      const index=Number(button.dataset.audio)
+      if(current.audio!==index){
+        current.audio=index
+        changeMode(current.encode)
+      }
+    }else{
+      current.subtitle=button.dataset.subtitle==='off'?null:Number(button.dataset.subtitle)
+      showSubtitles()
+      drawTracks()
+    }
+    settings(false)
+    languages.focus({preventScroll:true})
+  }
+
   function wake() {
     screen.classList.remove('quiet')
     clearTimeout(idleTimer)
@@ -42,11 +131,17 @@ const openPlayer = (() => {
     find('.loader').hidden = true
     if(active)spinnerTimer = setTimeout(()=>find('.loader').hidden=false,350)
   }
-  function settings(show) {
+  function settings(show, sound=false) {
     if(!show && options.contains(document.activeElement))screen.focus({preventScroll:true})
     options.hidden = !show
-    control('settings').setAttribute('aria-expanded',String(show))
-    if(show)hidePreview()
+    options.classList.toggle('show-tracks',show && sound)
+    control('settings').setAttribute('aria-expanded',String(show && !sound))
+    languages.setAttribute('aria-expanded',String(show && sound))
+    if(show){
+      hidePreview()
+      options.scrollTop=0
+      if(sound)tracks.querySelector('[aria-pressed=true]')?.focus({preventScroll:true})
+    }
     wake()
   }
   function error(message) {
@@ -157,6 +252,7 @@ const openPlayer = (() => {
     settings(false)
     control('compat').setAttribute('aria-pressed',String(encode))
     control('compat').hidden=!!current.remote
+    drawTracks()
     seek.disabled=!info.duration
     seek.max=info.duration || 1
     find('.total').textContent=info.duration?stamp(info.duration):'–:––'
@@ -215,10 +311,12 @@ const openPlayer = (() => {
     })
     listen('seeked',()=>{if(video.paused)save()})
     listen('progress',()=>{if(!dragging)drawTime(position())})
-    video.src=current.remote?'/watch/'+entry.id:direct?'/play/'+entry.id:'/stream/'+entry.id+'?start='+at+(encode||at>0?'&encode=1':'')
+    const params='?start='+at+(encode||at>0?'&encode=1':'')+(current.audio==null?'':'&audio='+current.audio)
+    video.src=current.remote?'/watch/'+entry.id:direct?'/play/'+entry.id:'/stream/'+entry.id+params
+    if(current.subtitle!=null)showSubtitles()
     if(autoplay)play()
   }
-  async function open(entry, start) {
+  async function open(entry, start, preferred={}) {
     if(current){save();release()}
     modal.close()
     const session=current={entry,start,encode:false,remote:entry.kind==='Stream'}
@@ -232,6 +330,7 @@ const openPlayer = (() => {
       return match && Number(match[1])===Number(episode[1]) && Number(match[2])===Number(episode[2])+1
     })
     session.next=next
+    languages.hidden=true
     control('next').hidden=!next
     if(next){
       label(control('next'),'Next episode · '+next.episode)
@@ -260,6 +359,10 @@ const openPlayer = (() => {
       if(current!==session || !theater.open)return
       if(!Number.isFinite(info.duration)||info.duration<=0)throw Error('No duration')
       session.info=info
+      const pick=(rows,index,language)=>rows?.find(row=>row.index===index ||
+        (language && language!=='und' && row.language===language))?.index
+      session.audio=pick(info.audio,preferred.audio,preferred.audioLanguage)??info.defaultAudio
+      session.subtitle=pick(info.subtitles,preferred.subtitle,preferred.subtitleLanguage)??null
       load(start>=info.duration?0:target(start),true)
     }catch{
       if(current===session && theater.open)error('Can’t open this title. Check that the file is still in your library.')
@@ -376,12 +479,16 @@ const openPlayer = (() => {
   const actions={
     back:()=>theater.close(),toggle,rewind:()=>jump(position()-10),forward:()=>jump(position()+10),
     mute,full:fullscreen,pip:pictureInPicture,
-    settings:()=>settings(options.hidden),
+    settings:()=>settings(options.hidden || options.classList.contains('show-tracks')),
+    languages:()=>settings(options.hidden || !options.classList.contains('show-tracks'),true),
     fit:()=>control('fit').setAttribute('aria-pressed',String(screen.classList.toggle('fill'))),
     compat:()=>changeMode(!current.encode),
     retry:()=>current.info?changeMode(current.encode):open(current.entry,current.start),
     fallback:()=>changeMode(true),
-    next:()=>open(current.next,resume(current.next))
+    next:()=>open(current.next,resume(current.next),{
+      audioLanguage:current.info.audio?.find(row=>row.index===current.audio)?.language,
+      subtitleLanguage:current.info.subtitles?.find(row=>row.index===current.subtitle)?.language
+    })
   }
   let firstTap=false
   screen.onpointerdown=ev=>{
@@ -394,13 +501,14 @@ const openPlayer = (() => {
     const button=ev.target.closest('button')
     wake()
     if(firstTap){firstTap=false;return}
-    if(!options.hidden && !options.contains(ev.target) && button!==control('settings')){
+    if(!options.hidden && !options.contains(ev.target) && button!==control('settings') && button!==languages){
       settings(false)
       if(!button)return
     }
     if(button){
       clearTimeout(clickTimer)
-      if(button.dataset.rate)setSpeed(Number(button.dataset.rate))
+      if(tracks.contains(button))selectTrack(button)
+      else if(button.dataset.rate)setSpeed(Number(button.dataset.rate))
       else if(button.dataset.cmd==='back' || current?.info || button.dataset.cmd==='retry')actions[button.dataset.cmd]()
     }else if(ev.target===video && failure.hidden){
       clearTimeout(clickTimer)
@@ -414,7 +522,11 @@ const openPlayer = (() => {
     const key=ev.key.toLowerCase()
     if(key==='escape' && (!options.hidden || document.fullscreenElement===screen)){
       ev.preventDefault()
-      if(!options.hidden){settings(false);control('settings').focus()}
+      if(!options.hidden){
+        const opener=options.classList.contains('show-tracks')?languages:control('settings')
+        settings(false)
+        opener.focus()
+      }
       else fullscreen()
       return
     }

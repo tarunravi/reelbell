@@ -16,7 +16,7 @@ async function exercise(browser, url, width) {
   await page.goto(url)
   await page.waitForSelector('.card')
   const tab = name => page.getByRole('link',{name,exact:true}).click()
-  for (const name of ['Home','Library','Discover','Queue','Sources','Search']) {
+  for (const name of ['Home','Library','Discover','Settings','Search']) {
     await tab(name)
     await page.waitForFunction(name=>document.querySelector('header [aria-current=page]')?.hash==='#'+name.toLowerCase(),name)
     assert(await page.evaluate(()=>document.body.scrollWidth<=innerWidth),name)
@@ -174,6 +174,7 @@ async function requestFlows(browser,url,width){
       case 'home':return home
       case 'requests':return home.requests
       case 'queue':return {state:'Connected',rows:[]}
+      case 'screen': case 'stream_anime':return []
       case 'search':return [offer,{...offer,id:'two',checkable:false,source:'Back up',reason:'File size unavailable.'}]
       case 'request': {
         submitted.push(data)
@@ -214,7 +215,8 @@ async function requestFlows(browser,url,width){
   await page.getByText('Source timed out. Retry from Sources.').waitFor()
   await page.fill('#find input','Daylight')
   await page.click('#find button')
-  await page.click('summary')
+  await page.click('.raw-releases > summary')
+  await page.click('.variants > summary')
   await page.getByText('File size unavailable.').waitFor()
   await fit()
   await page.click('[data-action=request]')
@@ -238,7 +240,7 @@ async function requestFlows(browser,url,width){
   await page.locator('[data-action=cancel-request]').first().click()
   await page.getByText('Request cancelled.').waitFor()
   await fit()
-  await tab('Sources')
+  await page.locator('.settings-nav a[href="#sources"]').click()
   await page.click('[data-action=source-test]')
   await page.getByText('Connected · 4 releases').waitFor()
   await page.click('[data-action=toggle-source]')
@@ -318,6 +320,7 @@ s.serve_forever()
       stdio:['ignore','pipe','inherit']})
     const port = Number((await once(server.stdout,'data'))[0])
     browser = await chromium.launch({args:['--disable-gpu','--disable-audio-output']})
+    await require('./test_browse.cjs')(browser,'http://127.0.0.1:'+port)
     for(const width of [1440,320]){
       await requestFlows(browser,'http://127.0.0.1:'+port,width)
       await exercise(browser,'http://127.0.0.1:'+port,width)

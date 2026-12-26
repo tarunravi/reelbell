@@ -158,6 +158,150 @@ class TestVPN(unittest.TestCase):
         with patch("vpn_stream.request", side_effect=TimeoutError):
             self.assertEqual(vpn_stream.check_site(site)["status"], "timeout")
 
+    def test_anime_metadata_distinguishes_series_and_airing_progress(self):
+        movie = dict(id=11, title=dict(english="Orion: Film"), format="MOVIE",
+                     isAdult=False, status="FINISHED", episodes=1, seasonYear=2025)
+        season = dict(id=12, title=dict(english="Orion Season 2", romaji="Orion 2nd Season"),
+                      synonyms=["Orion 2nd Season", "Orion II"], startDate={"year": 2026},
+                      status="RELEASING", format="TV", season="FALL", episodes=13, isAdult=False,
+                      nextAiringEpisode=dict(episode=13, airingAt=12345), averageScore=83,
+                      description="Two <i>friends</i><br> &amp; a planet.", genres=["Fantasy"],
+                      coverImage=dict(large=vpn_stream.COVER_BASE + "bx12-cover.png"),
+                      streamingEpisodes=[dict(site="Stream"), dict(site="Stream")])
+        first = dict(id=10, title=dict(romaji="Orion"), isAdult=False, format="TV",
+                     status="FINISHED", episodes=24, seasonYear=2024)
+        records = [movie, season, dict(movie, isAdult=True), first]
+        directory = stream_client.Directory(None)
+        with patch("vpn_stream.request") as outbound:
+            response = outbound.return_value.__enter__.return_value
+            response.status = 200
+            response.read.return_value = json.dumps({"data": {"Page": {"media": records}}}).encode()
+            rows = directory.anime("Orion")
+            self.assertEqual([r["id"] for r in rows], [10, 12, 11])
+            original, sequel, film = rows
+            self.assertEqual(original["aired"], 24)
+            self.assertEqual(film["format"], "MOVIE")
+            self.assertEqual((sequel["episodes"], sequel["aired"], sequel["nextEpisode"]), (13, 12, 13))
+            self.assertEqual((sequel["nextAt"], sequel["year"], sequel["season"]), (12345, 2026, "FALL"))
+            self.assertEqual(sequel["aliases"], ["Orion 2nd Season", "Orion II"])
+            self.assertEqual(sequel["poster"], "/anime-cover/bx12-cover.png")
+            self.assertEqual(sequel["synopsis"], "Two friends & a planet.")
+            self.assertEqual(sequel["providers"], [dict(name="Stream", count=2)])
+            self.assertNotIn(vpn_stream.COVER_BASE, json.dumps(rows))
+            self.assertEqual(directory.anime(" ORION "), rows)
+            with self.assertRaises(Hold):
+                directory.anime("other")
+            outbound.assert_called_once()
+            self.assertEqual(outbound.call_args.args[0], "https://graphql.anilist.co/")
+            query = json.loads(outbound.call_args.kwargs["body"])
+            self.assertIn("isAdult: false", query["query"])
+            self.assertEqual(query["variables"], {"q": "Orion"})
+
+    def test_anime_no_guesses_for_unknown_dates_or_untrusted_art(self):
+        record = dict(id=123, title=dict(english="Test"), isAdult=False, episodes=12)
+        for state, expected in [("NOT_YET_RELEASED", 0), ("RELEASING", None), ("HIATUS", None)]:
+            self.assertEqual(vpn_stream.anime_row(dict(record, status=state))["aired"], expected)
+        for url in ("https://example.invalid/non-cover.jpg", vpn_stream.COVER_BASE + "x.png?private",
+                    vpn_stream.COVER_BASE + "../x.jpg", vpn_stream.COVER_BASE + "x.svg"):
+            row = vpn_stream.anime_row(dict(record, coverImage=dict(large=url)))
+            self.assertEqual(row["poster"], "")
+
+    def test_poster_is_limited_to_known_images_through_reader(self):
+        directory = stream_client.Directory(None)
+        name = "bx1234-cover.png"
+        with patch("vpn_stream.request") as outbound:
+            with self.assertRaises(Hold):
+                directory.poster(name)
+            for bad in ("../x.jpg", "https://example.invalid/a.png", "x.jpg?token=1", "x%2f.png", "a.svg"):
+                with self.assertRaises(Hold):
+                    with stream_client.channel("cover", filename=bad):
+                        self.fail()
+            outbound.assert_not_called()
+            directory.anime_catalog.searches["test"] = (0, [dict(poster="/anime-cover/" + name)])
+            response = outbound.return_value.__enter__.return_value
+            response.status = 200
+            response.getheader.return_value = "identity"
+            response.headers.get_content_type.return_value = "image/png"
+            data = b"\x89PNG\r\n\x1a\nfixture"
+            response.read.return_value = data
+            self.assertEqual(directory.poster(name), (data, "image/png"))
+            outbound.assert_called_once_with(vpn_stream.COVER_BASE + name)
+            for status, body in [(302, data), (200, b"<html>"), (200, data + b"A" * vpn_stream.COVER_LIMIT)]:
+                response.status = status
+                response.read.return_value = body
+                with self.assertRaises(Hold):
+                    directory.poster(name)
+            with patch("socket.if_nametoindex", side_effect=OSError):
+                outbound.reset_mock()
+                with self.assertRaises(Hold):
+                    directory.poster(name)
+                outbound.assert_not_called()
+
+    def test_movie_and_series_results_use_separate_vpn_lookup_and_fixed_art(self):
+        directory = stream_client.Directory(None)
+        movie = dict(name="Orion", type="movie", id="tt0123456", releaseInfo="2003",
+                     poster="https://other.invalid/untrusted")
+        series = dict(name="Orion", type="series", id="tt0123457", releaseInfo="2023–")
+        calls = []
+
+        @contextmanager
+        def fixture(url, **kwargs):
+            calls.append(url)
+            response = Sample(200, "application/json")
+            if "/catalog/movie/" in url:
+                payload = dict(metas=[movie, dict(movie, id="invalid"), dict(movie, name="Different")])
+            elif "/catalog/series/" in url:
+                payload = dict(metas=[series])
+            elif "graphql.anilist.co" in url:
+                payload = dict(data={"Page": {"media": []}})
+            else:
+                self.fail("Unexpected request")
+            response.read = lambda limit: json.dumps(payload).encode()
+            yield response
+
+        with patch("vpn_stream.request", fixture):
+            self.assertEqual(directory.anime("Orion"), [])
+            rows = directory.screen("Orion")
+            self.assertEqual(directory.screen("ORION"), rows)
+            self.assertEqual(len(calls), 3)
+            self.assertEqual([(r["format"], r["year"]) for r in rows], [("MOVIE", 2003), ("SERIES", 2023)])
+            self.assertNotIn("untrusted", json.dumps(rows))
+            self.assertRegex(rows[1]["poster"], r"^/screen-cover/[a-f0-9]{32}$")
+        with patch("vpn_stream.request") as outbound:
+            for bad in ("tt0123457", "0" * 32, "../x.jpg"):
+                with self.assertRaises(Hold):
+                    directory.screen_poster(bad)
+            with self.assertRaises(Hold):
+                vpn_stream.screen_cover("tt0123457?x")
+            outbound.assert_not_called()
+            response = outbound.return_value.__enter__.return_value
+            response.status = 200
+            response.getheader.return_value = "identity"
+            response.headers.get_content_type.return_value = "image/jpeg"
+            response.read.return_value = b"\xff\xd8\xffexample"
+            data, mime = directory.screen_poster(rows[1]["poster"].split("/")[-1])
+            self.assertEqual((data, mime), (response.read.return_value, "image/jpeg"))
+            outbound.assert_called_once_with("https://images.metahub.space/poster/medium/tt0123457/img")
+
+    def test_catalog_partial_failure_and_vpn_loss(self):
+        @contextmanager
+        def one_up(url, **kwargs):
+            if "/catalog/movie/" in url:
+                raise TimeoutError
+            response = Sample(200, "application/json")
+            response.read = lambda limit: b'{"metas":[{"name":"Orion","type":"series","id":"tt0123456"}]}'
+            yield response
+
+        with patch("vpn_stream.request", one_up):
+            self.assertEqual(stream_client.Directory(None).screen("Orion")[0]["format"], "SERIES")
+        with patch("vpn_stream.request", side_effect=TimeoutError):
+            with self.assertRaises(Hold):
+                stream_client.Directory(None).screen("Orion")
+        with patch("vpn_stream.request") as outbound, patch("socket.if_nametoindex", side_effect=OSError):
+            with self.assertRaises(Hold):
+                stream_client.Directory(None).screen("Orion")
+            outbound.assert_not_called()
+
     def test_range_validation(self):
         for response in (Sample(302), Sample(200), Sample(mime="text/html"),
                          Sample(span="bytes 1-4/8"), Sample(span="bytes 0-3/3")):

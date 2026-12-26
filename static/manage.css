@@ -1,0 +1,94 @@
+/* Requests stay actionable when their receipt is replaced in place. */
+.queue-view{max-width:1680px;margin:auto}
+.queue-view .heading h1{margin:0}
+.queue-view>.heading{margin-bottom:30px}
+.queue-view svg{width:22px;height:22px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.queue-columns{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(305px,1fr);gap:clamp(20px,3vw,56px)}
+.queue-view h2{margin-bottom:18px;display:flex;align-items:center;gap:10px}
+.queue-view h2 span{padding:3px 9px;border-radius:20px;color:var(--gold);background:#ffca8015;font:700 14px DM;letter-spacing:0}
+.request-row,.queue-blank,.queue-view #client,.queue-history{
+  border:1px solid #ffffff16;background:#ffffff05;padding:clamp(15px,1.55vw,24px);border-radius:18px
+}
+.request-row{display:grid;grid-template-columns:clamp(84px,7.4vw,121px) minmax(0,1fr);gap:clamp(14px,1.6vw,24px);margin-bottom:12px}
+.request-row:has(.warning){background:linear-gradient(115deg,#ffac8d0d,transparent),#ffffff04}
+.queue-art{
+  display:grid;position:relative;isolation:isolate;align-self:start;aspect-ratio:2/3;overflow:hidden;
+  border-radius:10px;background:radial-gradient(circle at 5% 18%,#a96f493d,transparent 64%),linear-gradient(148deg,#595043,#221e21);
+  box-shadow:inset 0 0 0 1px #ffffff16;color:#ffe0b0
+}
+.request-row:nth-child(3n+2) .queue-art{background:linear-gradient(152deg,#427069,#142029);color:#aeebd8}
+.request-row:nth-child(3n) .queue-art{background:linear-gradient(160deg,#644a68,#2b2126);color:#f3cfee}
+.queue-art:before,.queue-art:after{content:"";position:absolute;width:190%;aspect-ratio:1;border-radius:50%;border:1px solid #ffffff40;top:43%;left:-34%;transform:rotate(-18deg) scaleY(.6)}
+.queue-art:after{top:52%;left:-69%}
+.queue-art svg{position:absolute;left:10%;top:8%;width:18%;height:auto;opacity:.8}
+.queue-art b{place-self:center;font:700 clamp(24px,2.2vw,38px) Bodoni;letter-spacing:-.05em}
+.queue-art img{position:absolute;z-index:1;inset:0;width:100%;height:100%;object-fit:cover}
+.queue-body h3{font-size:clamp(18px,1.5vw,23px)}
+.queue-view p,.queue-body summary,.queue-view button,.queue-view .button{font-size:14px}
+.queue-view p{margin:4px 0 0;line-height:1.45}
+.queue-body p.reason{margin-top:8px;font-size:15px}
+.queue-body summary{color:var(--soft);padding-top:8px}
+.queue-body .actions{gap:6px;margin:12px 0 0}
+.request-row>[role=alert]{grid-column:1/-1}
+.queue-view #client{overflow-wrap:anywhere}
+.queue-connection,.queue-phase,.queue-transfer p,.queue-record{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
+.queue-phase,.queue-transfer p{font-variant-numeric:tabular-nums}
+.queue-transfer,.queue-record{padding:18px 0;border-top:1px solid #ffffff19}
+.queue-transfer:last-child,.queue-record:last-child{padding-bottom:0}
+.queue-history,.queue-transfer,.queue-record{margin-top:16px}
+.queue-record{justify-content:flex-start;color:var(--soft);gap:14px}
+.queue-record div,.queue-record p{flex:1;min-width:0}
+.queue-record p{margin:0}
+.queue-record strong{font-size:14px;color:var(--paper)}
+.queue-history summary{font-weight:700}
+.queue-transfer{--phase:var(--gold)}
+.queue-transfer[data-phase=check]{--phase:#a7e6cb}
+.queue-transfer[data-phase=alert]{--phase:#ffb394}
+.queue-transfer[data-phase=clock]{--phase:var(--soft)}
+.queue-transfer h3{font-size:16px;margin:8px 0 12px;line-height:1.4}
+.queue-phase{justify-content:start;font-size:14px;overflow-wrap:anywhere;font-weight:bold;color:var(--phase)}
+.queue-phase span{margin-left:auto}
+.queue-phase svg{width:18px;height:18px}
+.queue-transfer progress{display:block;appearance:none;width:100%;height:6px;border:0;background:#ffffff1a;border-radius:4px;overflow:hidden;margin-bottom:8px}
+.queue-transfer progress::-webkit-progress-bar{background:transparent}
+.queue-transfer progress::-webkit-progress-value{background:var(--phase);border-radius:4px}
+.queue-transfer progress::-moz-progress-bar{background:var(--phase);border-radius:4px}
+.queue-blank{display:grid;justify-items:center;text-align:center;padding-block:52px;background:radial-gradient(ellipse at 50% 20%,#ffca800e,transparent 85%)}
+.queue-blank svg{width:50px;height:50px;padding:11px;background:#ffca8010;border-radius:50%;color:var(--gold);margin-bottom:16px}
+
+/* The source status, feedback and controls remain in their original article. */
+.panel:has(>.source){display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));gap:14px;background:none;padding:0;border:none}
+.panel .line.source{
+  display:flex;flex-direction:column;align-items:stretch;gap:16px;min-width:0;
+  background:#ffffff05;border:1px solid #ffffff16;border-radius:16px;padding:clamp(14px,1.5vw,24px)
+}
+.panel .line.source>div:first-child{flex:1 0 auto}
+.source .byline{gap:10px;margin-bottom:12px}
+.source .byline strong{font-size:18px;flex:1 1 8em}
+.source .byline .status{order:1}
+.source .byline:before{
+  content:"";width:34px;height:34px;border-radius:10px;color:var(--gold);
+  background:radial-gradient(circle at bottom left,currentColor 2px,transparent 3px 7px,currentColor 8px 9px,transparent 10px 14px,currentColor 15px 16px,transparent 17px) center/18px 18px no-repeat,#ffca8010
+}
+.source:has(.positive) .byline:before{color:#a7e6cb;background-color:#a7e6cb10}
+.source:has(.quiet) .byline:before{color:var(--soft);background-color:#ffffff0d}
+.source:has(.warning){border-color:#ffb39436}
+.source .feedback:not(:empty){color:var(--gold)}
+.source .actions{border-top:1px solid #ffffff12;padding-top:12px;gap:5px}
+.source .actions button{padding:9px 12px}
+.source .actions button:first-child{color:var(--gold)}
+.source .actions [data-action=replace-source]{margin-left:auto}
+@media(max-width:850px){
+  .queue-columns{grid-template-columns:minmax(0,1fr)}
+  .queue-view>.heading{margin-bottom:18px}
+}
+@media(max-width:520px){
+  .request-row{grid-template-columns:56px minmax(0,1fr);gap:12px}
+  .queue-body .byline{gap:5px}
+  .queue-body .actions{margin-left:-68px}
+  .queue-body .actions button{padding-inline:9px}
+  .queue-body .byline .soft{font-size:12px}
+  .source .byline strong{flex-basis:55%}
+  .source .actions [data-action=replace-source]{margin-left:0}
+  .source .actions button{flex:1 1 auto}
+}

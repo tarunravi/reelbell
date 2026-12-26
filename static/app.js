@@ -9,7 +9,7 @@ const empty = s => '<p class="empty">'+esc(s)+'</p>'
 const button = (text,action,id='',cls='') => `<button class="${cls}" data-action="${action}" data-id="${esc(id)}">${esc(text)}</button>`
 const section = (name,body,link='') => `<section><div class="heading"><h2>${esc(name)}</h2>${link}</div>${body}</section>`
 const line = (title,subtitle,action='') => `<div class="line"><div><strong>${esc(title)}</strong><p>${esc(subtitle)}</p></div>${action}</div>`
-const page = () => location.hash==='#services' ? 'sources' : location.hash.slice(1) || 'home'
+const page = () => location.hash==='#services' ? 'sources' : location.hash.slice(1).split('?')[0] || 'home'
 let state, items=[], view=0, noticeTimer, filter='All', sort='Recent'
 async function api(route,data) {
   const res=await fetch('/api/'+route,data ? {method:'POST',headers:{'Content-Type':'application/json','X-Cuehouse':state.token},body:JSON.stringify(data),keepalive:route==='progress'} : {})
@@ -92,24 +92,6 @@ function requestState(r){
 }
 function statusPill(label,tone='quiet'){
   return `<span class="status ${tone}">${esc(label)}</span>`
-}
-function requestLine(r){
-  const [label,tone]=requestState(r)
-  const canChange=['waiting','review','failed'].includes(r.state)
-  const spec=[{movie:'Movie',episode:'Episode',series:'Series'}[r.kind],r.year,
-    r.kind==='series'?'From season '+(r.season??1):r.kind==='episode'?'S'+r.season+' E'+r.episode:null,
-    r.quality!=='any'?r.quality:null].filter(Boolean).join(' · ')
-  return `<article class="request-row line" data-request-id="${esc(r.id)}" data-state="${esc(r.state)}">
-    <div>
-      <div class="byline">${statusPill(label,tone)}<span class="soft">${esc(date(r.updated))}</span></div>
-      <h3>${esc(r.title)}</h3>
-      ${spec?`<p>${esc(spec)}</p>`:''}
-      ${r.release&&r.release!==r.title?`<p>${esc(r.release)}</p>`:''}
-      <p class="reason ${tone}">${esc(r.message)}</p>
-      ${r.nextCheck?`<p>Next check ${esc(date(r.nextCheck))}</p>`:''}
-    </div>
-    ${canChange?`<div class="actions">${button('Retry','retry-request',r.id)}${button('Cancel request','cancel-request',r.id,'plain')}</div>`:''}
-  </article>`
 }
 function requestResult(r){
   const [label,tone]=requestState(r)
@@ -224,43 +206,19 @@ function sourceForm(source){
       <button class="primary">${source?'Replace and enable':'Add source'}</button>
     </form></div>`)
 }
-function queue(){
-  return `<section><small>Requests and transfers</small><h1>Queue</h1>
-    <div class="heading"><h2>Requests</h2><div class="actions"><a href="#search" class="button primary">New request</a>${button('Refresh','refresh')}</div></div>
-    ${state.requests.length?'<div class="panel">'+state.requests.map(requestLine).join('')+'</div>':empty('Your requests and your agents’ requests will appear here.')}
-    ${state.managed.length?'<div class="panel"><h2>Managed transfers</h2>'+state.managed.map(j=>line(j.title,j.state+' · '+bytes(j.size))).join('')+'</div>':''}
-    <div class="panel"><h2>qBittorrent</h2><div id="client">Checking…</div></div></section>`
+const settingsTabs={settings:'Overview',queue:'Queue',sources:'Sources',streaming:'Online video'}
+function settingsNav(){
+  return `<section class="settings-nav"><small>Settings</small><div class="actions">
+    ${Object.entries(settingsTabs).map(([key,name])=>`<a class="button" href="#${key}" ${page()===key?'aria-current="page"':''}>${name}</a>`).join('')}
+  </div></section>`
 }
-async function client(){
-  const box=$('#client')
-  try{
-    const q=await api('queue')
-    box.innerHTML=page()==='sources'?esc(q.state)+' · '+q.rows.length+' jobs':
-      q.rows.map(j=>line(j.title,[j.state,bytes(j.size),Math.round(j.progress*100)+'%',bytes(j.speed)+'/s'].join(' · '),`<progress value="${j.progress}" max="1"></progress>`)).join('')||empty(q.state==='Connected'?'Queue is empty.':q.state)
-  }catch(e){box.textContent='qBittorrent unavailable. '+e.message}
-}
-function search(){
-  const enabled=state.sources.filter(s=>s.enabled)
-  const warning=enabled.filter(s=>state.feeds[s.id]?.error||state.feeds[s.id]?.failures)
-  const summary=enabled.length?enabled.length+' active '+(enabled.length===1?'source':'sources')+(warning.length?' · '+warning.length+' need attention':''):'Add a source to find releases'
-  return `<section>
-    <small>Library and feeds</small><h1>Search</h1>
-    <form id="find" role="search">
-      <input type="search" aria-label="Title" placeholder="Movie, series or episode" minlength="2" required maxlength="160" autocomplete="off">
-      <button class="primary">Search</button>
-    </form>
-    <div class="heading"><a class="accent" href="#sources">${esc(summary)} →</a>
-      ${button('Request by title','by-title')}</div>
-    <p class="hint">Search for a release or request a title now and let Cuehouse watch for a match.</p>
-  </section><div id="local"></div><div id="remote" aria-live="polite"></div>`
-}
-function local(){
-  const query=$('#find input').value.trim().toLowerCase()
-  const match=text=>text.toLowerCase().replace(/[._-]/g,' ').includes(query.replace(/[._-]/g,' '))
-  const rows=items.filter(e=>match(e.title+' '+e.episode))
-  $('#local').innerHTML=(query&&rows.length?section('In your library',grid(rows)):'')+streamingMatches(query)
-  const recent=query.length>=2?state.recent.filter(r=>match(r.title)):[]
-  $('#remote').innerHTML=recent.length?section('Recent matches',releases(recent.slice(0,20))):''
+function settings(){
+  const cards=[
+    ['queue','Queue','Requests, progress and transfers',state.requests.length+' requests'],
+    ['sources','Sources','Feeds and connection health',state.sources.filter(s=>s.enabled).length+' active'],
+    ['streaming','Online video','Stream links, VPN and site checks',(state.streams?.sources?.length||0)+' feeds']
+  ]
+  return `<section class="settings-cards">${cards.map(([key,title,body,info])=>`<a href="#${key}"><small>${esc(info)}</small><h2>${title} ↗</h2><p>${body}</p></a>`).join('')}</section>`
 }
 function titleForm(){
   const query=$('#find input')?.value.trim()||''
@@ -300,19 +258,16 @@ async function refresh(){
   if(current!==view) return
   state=data; items=data.library.sort((a,b)=>b.mtime-a.mtime)
   document.querySelectorAll('nav a,.search').forEach(a=>{
-    const selected=a.hash==='#'+page()
+    const selected=a.hash==='#'+(Object.hasOwn(settingsTabs,page())?'settings':page())
     a.classList.toggle('active',selected)
     if(selected)a.setAttribute('aria-current','page')
     else a.removeAttribute('aria-current')
   })
-  const screens={library,streaming,discover,queue,sources,search}
-  main.innerHTML=Object.hasOwn(screens,page())?screens[page()]():home()
+  const screens={library,streaming,discover,queue,sources,search,settings}
+  main.innerHTML=(Object.hasOwn(settingsTabs,page())?settingsNav():'')+(Object.hasOwn(screens,page())?screens[page()]():home())
   if(page()==='streaming')initStreaming().catch(fail)
   if($('#client')) client()
-  if($('#find')){
-    $('#find input').oninput=local
-    $('#find input').focus({preventScroll:true})
-  }
+  if($('#find'))startSearch()
   if(!state.scanned&&page()==='home') setTimeout(()=>{if(current===view)refresh().catch(fail)},2000)
 }
 function fail(e){notify(e.message||'Please try again')}
@@ -343,7 +298,7 @@ document.onsubmit=async ev=>{
       const rows=await api('search',{query})
       if(form.querySelector('input').value.trim()===query){
         const none=empty('No releases matched. Request the title to keep looking as new items arrive.')
-        box.innerHTML=section('Search results',rows.length?releases(rows):none+button('Request by title','by-title'))
+        box.innerHTML=section('From your feeds',rows.length?`<details class="raw-releases"><summary>${rows.length} releases · Compare sources</summary>${releases(rows)}</details>`:none+button('Request by title','by-title'))
       }
     }else if(form.id==='title-request'){
       const body={title:data.title.trim(),kind:data.kind,quality:data.quality}

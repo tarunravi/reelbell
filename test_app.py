@@ -325,6 +325,26 @@ class Tests(unittest.TestCase):
         self.app.requests.process(row["id"])
         return self.app.requests.rows()[row["id"]]
 
+    def test_ranked_download(self):
+        spec = dict(title="Polar Day", season=1, episode=3)
+        self.assertEqual(self.request("/api/picks", dict(spec, episode=2)), [])
+        self.request("/api/download", dict(spec, episode=2), status=409)
+        self.assertEqual(self.jobs, [])
+        options = self.request("/api/picks", spec)
+        self.assertEqual([r["quality"] for r in options], ["1080p"])
+        self.assertNotIn("route", options[0])
+        self.assertEqual(self.jobs, [])
+        row = self.request("/api/download", spec)
+        self.assertNotIn("ranked", row)
+        self.app.requests.process(row["id"])
+        self.assertEqual(self.request("/api/download", spec)["state"], "transferring")
+        self.assertEqual(len(self.jobs), 1)
+        self.assertNotIn("ranked", self.request("/api/requests")[0])
+        job = self.app.store.all("jobs")[self.digest]
+        job["incoming"] = "fixture"
+        self.assertEqual(self.app.staged(job)["episode"], "S01E03")
+        self.assertEqual(self.app.staged(job)["title"], "Polar Day")
+
     def test_title_request(self):
         params = dict(title="Polar Day", kind="episode", season=1, episode=3, quality="1080p")
         result = self.make_request(**params)

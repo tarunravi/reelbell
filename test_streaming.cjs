@@ -10,7 +10,7 @@ module.exports=async function streamingFlows(browser,url){
     const library=await (await page.request.get(url+'/api/catalog')).json()
     const movie=library.find(row=>row.kind==='Movie')
     const streams={sources:[],items:[]}
-    const home={token:'mock',scanned:1,library:[],sources:[],history:{},recent:[],saved:{},streams}
+    const home={token:'mock',scanned:1,library:[],requests:[],sources:[],history:{},recent:[],saved:{},streams}
     const status={vpn:true,checked:Math.floor(Date.now()/1000),sites:[
       {name:'Evening <TV>',domain:'evening.invalid',address:'https://evening.invalid/home',kind:'Anime',status:'responded',code:200,ms:157},
       {name:'Film studio',domain:'film.invalid',address:'https://film.invalid/',kind:'Movies',status:'timeout',code:null,ms:4012}
@@ -36,6 +36,7 @@ module.exports=async function streamingFlows(browser,url){
         case 'home':return reply(home)
         case 'streams':return reply(streams)
         case 'stream_status':return reply(status)
+        case 'screen':case 'stream_anime':return reply([])
         case 'stream_check':return reply({vpn:false,checked:0,sites:[]})
         case 'stream_add':
           assert.equal(body.kind,'feed')
@@ -100,7 +101,8 @@ module.exports=async function streamingFlows(browser,url){
     await page.waitForFunction(()=>document.querySelector('video')?.currentTime>.2)
     await page.keyboard.press('Escape')
     await page.waitForSelector('#theater',{state:'hidden'})
-    await page.click('a[href="#streaming"]')
+    await page.click('nav a[href="#settings"]')
+    await page.click('.settings-nav a[href="#streaming"]')
     await page.getByText('VPN connected').waitFor()
     await page.click('.stream-manage summary')
     await page.click('[data-stream=remove]')

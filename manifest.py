@@ -79,7 +79,7 @@ def manifest(data, release):
                               b"source", b"name.utf-8"}, reason)
         require(info.get(b"name.utf-8", info[b"name"]) == info[b"name"], reason)
         name = info[b"name"].decode("utf8")
-        require(re.fullmatch(r"[\w][\w .()'\[\]+-]{0,205}\.(?:mp4|mkv)", name, re.I)
+        require(re.fullmatch(r"[\w\[][\w .()'\[\]+-]{0,205}\.(?:mp4|mkv)", name, re.I)
                 and ".." not in name and len(name.encode()) <= 240, reason)
         stem = words(name[:-4])
         expected = re.sub(r"(?i)\.(?:mkv|mp4)$", "", release["title"])

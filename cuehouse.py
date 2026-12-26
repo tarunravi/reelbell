@@ -18,7 +18,9 @@ from manifest import manifest, words
 from services import Hold, Qbit, key, label, require
 from sources import Sources
 from catalogs import ADAPTERS
-from requests_db import Requests, rank
+from requests_db import Requests, rank, integer
+from picks import rank_releases
+import stream_client
 
 
 def now():
@@ -67,6 +69,7 @@ class Cuehouse:
         self.q = Qbit()
         self.library = {}
         self.offers = {}
+        self.search_cache = {}
         self.tickets = {}
         self.lock = threading.RLock()
         self.wake = threading.Event()
@@ -103,6 +106,8 @@ class Cuehouse:
 
     def staged(self, j):
         display = j["title"].replace(".", " ").replace("_", " ")
+        if j.get("displayEpisode"):
+            display = j["displayTitle"] + " " + j["displayEpisode"]
         ep = media.EP.search(display)
         series = display[:ep.start()].strip(" -") if ep else ""
         path = self.incoming / j["tag"] / j["name"]
@@ -229,7 +234,43 @@ class Cuehouse:
         require(good or results, "No sources responded. Check Sources for errors and retry.")
         return sorted(results.values(), key=rank)[:500]
 
+    def find(self, query):
+        require(isinstance(query, str) and 2 <= len(query.strip()) <= 160, "Enter a title.")
+        cache_key = query.strip().casefold()
+        with self.lock:
+            expires, rows = self.search_cache.get(cache_key, (0, []))
+            if expires > now():
+                return rows
+            revision = self.sources.list()
+        rows = self.search(query)
+        with self.lock:
+            if revision == self.sources.list():
+                self.search_cache = {k: v for k, v in self.search_cache.items() if v[0] > now()}
+                if len(self.search_cache) >= 12:
+                    self.search_cache.pop(next(iter(self.search_cache)))
+                self.search_cache[cache_key] = (now() + 90, rows)
+        return rows
+
+    def picks(self, body, submit):
+        title = body.get("title")
+        rows = self.find(title)
+        spec = dict(title=title, kind="movie", quality="any")
+        if "episode" in body:
+            spec.update(kind="episode", season=integer(body.get("season"), 0, 999, "season"),
+                        episode=integer(body["episode"], 1, 9999, "episode"))
+        elif body.get("year"):
+            spec["year"] = integer(body["year"], 1900, 2099, "year")
+        choices = rank_releases(rows, title, season=spec.get("season"), episode=spec.get("episode"),
+                                absolute=spec.get("episode") if spec.get("season") == 1 else None,
+                                year=spec.get("year"))
+        if submit:
+            require(choices, "No exact release. Check the season or choose a source.")
+            return self.requests.create(spec, ranked=choices[:3])
+        return self.remember(choices[:30])
+
     def source_action(self, route, ident, body):
+        with self.lock:
+            self.search_cache.clear()
         if route == "source_test":
             return self.sources.test(ident)
         with self.source_lock:
@@ -328,6 +369,10 @@ class Cuehouse:
                     "Staging mount unavailable")
             j = dict(title=r["title"], request=request_id, name=name, size=size, tag=tag, created=now(),
                      state="Needs review · check client", episodeKey=identity if episode else "")
+            if request_id:
+                record = self.requests.rows().get(request_id, {})
+                if record.get("ranked") and record["kind"] == "episode":
+                    j.update(displayTitle=record["title"], displayEpisode=f"S{record['season']:02d}E{record['episode']:02d}")
             self.store.put("jobs", digest, j)
             try:
                 self.q.add(data, tag, folder)
@@ -351,8 +396,15 @@ class Cuehouse:
             return self.directory.status(check=True)
         if route == "stream_anime":
             return self.directory.anime(body.get("query"))
+        if route == "screen":
+            return self.directory.screen(body.get("query"))
+        if route == "episode_page":
+            with stream_client.channel("episode_page", title=body.get("title"), episode=body.get("episode")) as (result, _):
+                return result
+        if route in ("picks", "download"):
+            return self.picks(body, route == "download")
         if route == "search":
-            return self.remember(self.search(body.get("query")))
+            return self.remember(self.find(body.get("query")))
         if route.startswith("source_"):
             return self.source_action(route, ident, body)
         if route == "request":

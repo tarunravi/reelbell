@@ -149,3 +149,21 @@ html:has(#theater[open]){overflow:hidden}
   .screen *{transition:none!important}
   .screen .loader{animation:none}
 }
+
+/* Audio languages and text subtitles share the playback popover. */
+.screen [data-cmd=languages].captioned{color:var(--gold)}
+#options:not(.show-tracks) .track-options,#options.show-tracks>:not(.track-options){display:none}
+#options.show-tracks{width:min(100%,480px);padding:14px}
+.track-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));gap:16px}
+.track-options>div{min-width:0}
+#options .track-options strong{color:var(--soft);font-size:13px;padding:5px 10px 10px}
+#options .track-options button{width:100%;justify-content:space-between;text-align:left;font-weight:400;gap:8px;padding:8px 10px;overflow-wrap:anywhere}
+#options .track-options [aria-pressed=true]{background:#ffca8018;color:var(--gold);font-weight:700}
+.track-options [aria-pressed=true]:after{content:"✓"}
+.screen video::cue{color:white;background:#000b;font-family:DM,sans-serif}
+@media(max-width:400px){
+  .row:has([data-cmd=languages]:not([hidden])) .total{display:none}
+}
+@media(min-width:701px) and (max-width:960px){
+  .row:has([data-cmd=languages]:not([hidden])) :is(.loudness,[data-cmd=next] span){display:none}
+}

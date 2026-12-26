@@ -87,7 +87,7 @@ class Requests:
         self.store.put("requests", r["id"], r)
         return public_request(r)
 
-    def create(self, body, parent=None):
+    def create(self, body, parent=None, ranked=None):
         selected = body.get("offerId")
         if selected is not None:
             require(isinstance(selected, str), "Check the selection.")
@@ -126,6 +126,8 @@ class Requests:
                     require(params["title"], "Enter the series name.")
             ident = key(("title", words(params["title"]), params["kind"], params.get("year"),
                          params.get("season"), params.get("episode"), quality))
+        if ranked:
+            params["ranked"] = ranked
         with self.guard:
             old = self.rows().get(ident)
             if old and (old["state"] != "cancelled" or parent):
@@ -203,7 +205,14 @@ class Requests:
                 return
         try:
             selected = r.get("selected")
-            if selected:
+            if r.get("ranked"):
+                if self.in_library(r):
+                    with self.guard:
+                        if self.rows()[ident]["state"] == "checking":
+                            self.save(r, "ready", "Already in your library.")
+                    return
+                candidates = r["ranked"]
+            elif selected:
                 candidates = [selected]
             else:
                 if r["kind"] != "series" and self.in_library(r):

@@ -7,9 +7,9 @@ import time
 from contextlib import contextmanager
 
 from services import Hold, require
-from vpn_stream import RANGE
+from vpn_stream import COVER_FILE, COVER_LIMIT, RANGE
 
-UNAVAILABLE = "The streaming VPN or provider is unavailable. Check Streaming and try again."
+UNAVAILABLE = "The streaming VPN or provider is unavailable. Check the VPN and try again."
 
 
 @contextmanager
@@ -22,7 +22,7 @@ def channel(op, **params):
             sock.connect(path)
             sock.sendall(json.dumps({"op": op, **params}).encode() + b"\n")
             with sock.makefile("rb") as source:
-                meta = json.loads(source.readline(65536))
+                meta = json.loads(source.readline(256 * 1024 if op == "anime" else 65536))
                 require(isinstance(meta, dict) and not meta.get("error"), UNAVAILABLE)
                 yield meta, source
         except (OSError, ValueError, KeyError, TypeError):
@@ -52,12 +52,58 @@ def video(handler, url):
                 handler.wfile.write(data)
 
 
+class Catalog:
+    """Keep lookup traffic bounded and limit artwork requests to recent search results."""
+    def __init__(self, op):
+        self.op = op
+        self.lock = threading.Lock()
+        self.last_query = float("-inf")
+        self.searches = {}
+
+    def search(self, query):
+        require(isinstance(query, str) and 2 <= len(query.strip()) <= 120, "Enter a title.")
+        query = query.strip()
+        key = query.casefold()
+        with self.lock:
+            now = time.monotonic()
+            cached = self.searches.get(key)
+            if cached and now - cached[0] < 300:
+                return cached[1]
+            require(now - self.last_query >= 2, "Wait two seconds before searching again.")
+            self.last_query = now
+        with channel(self.op, query=query) as (meta, _):
+            rows = meta["rows"]
+        with self.lock:
+            self.searches.pop(key, None)
+            self.searches[key] = (time.monotonic(), rows)
+            if len(self.searches) > 32:
+                del self.searches[next(iter(self.searches))]
+        return rows
+
+    def lookup(self, path):
+        with self.lock:
+            for _, rows in self.searches.values():
+                for row in rows:
+                    if row.get("poster") == path:
+                        return row
+        raise Hold("Unknown cover.")
+
+
+def _poster(op, **params):
+    with channel(op, **params) as (meta, source):
+        require(0 < meta["size"] <= COVER_LIMIT and meta["mime"] in
+                ("image/jpeg", "image/png", "image/webp"), UNAVAILABLE)
+        data = source.read(meta["size"])
+        require(len(data) == meta["size"], UNAVAILABLE)
+        return data, meta["mime"]
+
+
 class Directory:
     def __init__(self, store):
         self.store = store
         self.check_lock = threading.Lock()
-        self.anime_lock = threading.Lock()
-        self.last_query = 0
+        self.anime_catalog = Catalog("anime")
+        self.screen_catalog = Catalog("screen")
 
     def status(self, check=False):
         try:
@@ -84,9 +130,17 @@ class Directory:
             return dict(vpn=True, **cached)
 
     def anime(self, query):
-        require(isinstance(query, str) and 2 <= len(query.strip()) <= 120, "Enter an anime title.")
-        with self.anime_lock:
-            require(time.monotonic() - self.last_query >= 2, "Wait two seconds before searching again.")
-            self.last_query = time.monotonic()
-        with channel("anime", query=query) as (meta, _):
-            return meta["rows"]
+        return self.anime_catalog.search(query)
+
+    def poster(self, filename):
+        require(isinstance(filename, str) and COVER_FILE.fullmatch(filename), "Unknown cover.")
+        self.anime_catalog.lookup("/anime-cover/" + filename)
+        return _poster("cover", filename=filename)
+
+    def screen(self, query):
+        return self.screen_catalog.search(query)
+
+    def screen_poster(self, token):
+        require(isinstance(token, str) and len(token) == 32, "Unknown cover.")
+        row = self.screen_catalog.lookup("/screen-cover/" + token)
+        return _poster("screen_cover", ident=row["id"])
