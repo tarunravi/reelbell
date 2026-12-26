@@ -98,12 +98,17 @@ function discover(){
     (followed.length?section('From your follows',releases(state.recent.filter(r=>r.following))):'')+
     section('Recent releases',state.recent.length?releases(state.recent):empty('No recent releases yet. Check Services for feed status.'),'<a href="#services">Feed status →</a>')
 }
+function feedStatus([id,f]){
+  const last='Last success '+date(f.last)+' · '
+  if(f.pausedUntil) return line(f.source,last+'Paused by Prowlarr · Automatic retry '+date(f.pausedUntil))
+  return line(f.source,last+(f.due?'Next check '+date(f.due):'On hold')+(f.failures?' · '+f.failures+' failed':''),button('Retry','retry',id))
+}
 function services(){
   return `<section><small>Connections</small><h1>Services</h1>${line('Media library',items.length+' videos · scanned '+date(state.scanned),button('Rescan','scan'))}
     ${Object.entries(state.services).map(([name,s])=>`<div class="panel"><h2>${{RADARR:'Radarr',SONARR:'Sonarr',PROWLARR:'Prowlarr'}[name]}</h2><p>${esc([s.state,s.version,s.count!=null?s.count+(name==='PROWLARR'?' sources':' titles'):''].filter(Boolean).join(' · '))}</p>
     ${s.profiles?'<p>Quality profiles · '+esc(s.profiles.join(', '))+'</p>':''}
     ${(s.indexers||[]).map(i=>line(i.name,'RSS '+(i.rss?'on':'off')+' · interactive search '+(i.search?'on':'off'))).join('')}
-    ${name!=='PROWLARR'?button('View catalog','catalog',name):Object.entries(state.feeds).map(([id,f])=>line(f.source,'Last success '+date(f.last)+' · '+(f.due?'Next check '+date(f.due):'On hold')+(f.failures?' · '+f.failures+' failed':''),button('Retry','retry',id))).join('')}</div>`).join('')}
+    ${name!=='PROWLARR'?button('View catalog','catalog',name):Object.entries(state.feeds).map(feedStatus).join('')}</div>`).join('')}
     <div class="panel"><h2>qBittorrent</h2><p id="client">Checking…</p><a href="#queue" class="accent">Open queue →</a></div></section>`
 }
 function queue(){

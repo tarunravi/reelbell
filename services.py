@@ -1,4 +1,5 @@
 """Server-only adapters. No remote response bodies or transport errors go to the UI."""
+from datetime import datetime
 import hashlib
 from http.cookiejar import CookieJar
 import json
@@ -83,6 +84,22 @@ class Prowlarr(Client):
     def sources(self):
         return {int(row["id"]): label(row["name"]) for row in self.call("/api/v1/indexer")
                 if row.get("enable") and row.get("protocol") == "torrent"}
+
+    def cooldowns(self):
+        try:
+            rows = self.call("/api/v1/indexerstatus", timeout=5)
+        except Exception:
+            # Older installations may not provide indexer status.
+            return {}
+        holds = {}
+        for row in rows if isinstance(rows, list) else []:
+            try:
+                until = datetime.fromisoformat(row["disabledTill"])
+                if until.tzinfo is not None and until.timestamp() > time.time():
+                    holds[int(row["indexerId"])] = int(until.timestamp()) + 1
+            except (KeyError, TypeError, ValueError, OverflowError):
+                continue
+        return holds
 
     def release(self, idx, source, title, size, link, seeds):
         title = label(title)

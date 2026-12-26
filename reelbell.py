@@ -149,7 +149,17 @@ class Reelbell:
                 pass
             time.sleep(30)
 
-    def poll(self, idx, source, prev):
+    def poll(self, idx, source, prev, disabled_until=0):
+        if disabled_until > now():
+            if prev.get("pausedUntil") != disabled_until:
+                self.store.put("feeds", str(idx), dict(prev, source=source, due=disabled_until,
+                                                        pausedUntil=disabled_until))
+            return
+        if prev.get("pausedUntil"):
+            if prev["pausedUntil"] > now():
+                return
+            prev.pop("pausedUntil")
+            prev.update(due=0, failures=0)
         if prev["due"] is None or prev["due"] > now():
             return
         try:
@@ -166,12 +176,13 @@ class Reelbell:
                 if self.prowl.base:
                     sources = self.prowl.sources()
                     self.services["PROWLARR"] = dict(state="Connected", count=len(sources))
+                    holds = self.prowl.cooldowns()
                     old = self.store.all("feeds")
                     for i in old.keys() - set(map(str, sources)):
                         self.store.put("feeds", i, None)
                     for idx, source in sources.items():
                         prev = old.get(str(idx), dict(rows=[], failures=0, last=None, due=0))
-                        self.poll(idx, source, prev)
+                        self.poll(idx, source, prev, holds.get(idx, 0))
             except Exception:
                 self.services["PROWLARR"] = dict(state="Unavailable")
             self.wake.wait(60)
@@ -312,6 +323,7 @@ class Reelbell:
             self.store.put("follow", ident, None)
         elif route == "retry":
             feed = self.store.all("feeds")[ident]
+            require(feed.get("pausedUntil", 0) <= now(), "Waiting for Prowlarr to resume this source")
             self.store.put("feeds", ident, dict(feed, due=0, failures=0))
             self.wake.set()
         elif route == "scan":

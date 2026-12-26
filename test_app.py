@@ -235,6 +235,26 @@ class Tests(unittest.TestCase):
         self.assertEqual(rows[0]["size"], self.size)
         self.assertEqual(rows[0]["route"], "/7/download?link=abc")
 
+    def test_upstream_pause_keeps_good_snapshot_and_resumes(self):
+        self.app.poll(7, "North", dict(due=0))
+        prev = self.app.store.all("feeds")["7"]
+        status = [{"indexerId": 7, "disabledTill": "2099-12-25T20:00:00Z"}, {"disabledTill": None}]
+        with patch.object(self.app.prowl, "call", return_value=status):
+            until = self.app.prowl.cooldowns()[7]
+        self.calls.clear()
+        self.app.poll(7, "North", dict(prev, due=None, failures=4), until)
+        paused = self.app.store.all("feeds")["7"]
+        self.assertEqual(paused["rows"], prev["rows"])
+        self.assertEqual(paused["due"], until)
+        self.request("/api/retry", dict(id="7"), status=409)
+        self.assertEqual(self.calls, [])
+        with patch("reelbell.now", return_value=until + 1):
+            self.app.poll(7, "North", paused)
+        recovered = self.app.store.all("feeds")["7"]
+        self.assertEqual(self.calls, ["/7/api"])
+        self.assertNotIn("pausedUntil", recovered)
+        self.assertEqual(recovered["failures"], 0)
+
     def test_feed(self):
         self.app.poll(7, "North", dict(due=0))
         self.request("/api/follow", dict(title="Polar Day", season=1, after=2))
