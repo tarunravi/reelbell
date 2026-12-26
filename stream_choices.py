@@ -148,6 +148,8 @@ class StreamChoices:
                 matches.append(dict(id=item["id"], title=item["title"], source=item["source"], kind="Stream",
                                     language=item.get("language") or "", quality=item.get("quality") or "Unknown",
                                     episode=item.get("episode") or "", year=item.get("year") or ""))
+                if item.get("captions"):
+                    matches[-1]["captions"] = item["captions"]
         return matches, indexed, warning
 
     def _check(self, selected, refresh):

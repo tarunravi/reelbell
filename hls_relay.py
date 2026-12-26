@@ -117,6 +117,19 @@ def check_playlist(ident, address):
 def serve(handler, streams, ident, token):
     origin = streams.resolve(ident)
     require(urlsplit(origin).path.lower().endswith(".m3u8"), EXPIRED)
+    caption = re.fullmatch(r"caption-([0-9]{1,2})\.vtt", token)
+    if caption:
+        url = streams.indexes.caption(ident, int(caption[1]))
+        require(_address(url).hostname == _address(origin).hostname)
+        body = stream_client.read_feed(url, LIMIT)
+        try:
+            text = body.decode("utf-8-sig")
+        except UnicodeError:
+            raise Hold("Invalid subtitle encoding.") from None
+        require(text.startswith("WEBVTT") and "\0" not in text and
+                re.search(r"(?m)^(?:\d+:)?\d\d:\d\d\.\d{3}[ \t]+-->[ \t]+\d", text),
+                "No timed subtitles in this track.")
+        return handler.send(body, "text/vtt; charset=utf-8")
     if token == "master.m3u8":
         url, nested, depth = origin, True, 0
     else:

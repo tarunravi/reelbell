@@ -50,7 +50,13 @@ async function startWatch(ticket){
   let r=entry?libraryShow(entry):studio.get(id)
   try{
     if(!r&&id){
-      const rows=await api(/^\d+$/.test(id)?'stream_anime':'screen',{query:p.get('q')})
+      const query=p.get('q')
+      const route=/^\d+$/.test(id)?'stream_anime':'screen'
+      const rows=await api(route,{query}).catch(async error=>{
+        if(!error.message.includes('two seconds'))throw error
+        await new Promise(done=>setTimeout(done,2100))
+        return active()?api(route,{query}):[]
+      })
       if(!active())return
       for(const row of rows)studio.set(String(row.id),row)
       r=studio.get(id)
@@ -97,7 +103,15 @@ async function related(w){
     return rows.filter(same).length
   }
   if(draw()>=2||r.localId)return
-  const rows=await api(typeof r.id==='number'?'stream_anime':'screen',{query:seriesName(r.title)}).catch(()=>[])
+  const lookup=()=>api(typeof r.id==='number'?'stream_anime':'screen',{query:seriesName(r.title)})
+  let rows
+  try{rows=await lookup()}
+  catch(e){
+    if(!e.message.includes('two seconds'))return
+    await new Promise(done=>setTimeout(done,2100))
+    if(watch!==w)return
+    rows=await lookup().catch(()=>[])
+  }
   if(watch!==w)return
   for(const row of rows)if(!studio.has(String(row.id)))studio.set(String(row.id),row)
   draw()

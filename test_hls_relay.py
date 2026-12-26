@@ -61,6 +61,22 @@ class Relay(TestCase):
         channel.assert_called_once()
         self.assertEqual(feed.call_count, 3)
 
+    @patch("stream_client.read_feed")
+    def test_captions_must_be_timed_and_on_the_same_host(self, feed):
+        caption = self.source.indexes.caption
+        caption.return_value = "https://other.invalid/show.vtt"
+        with self.assertRaises(Hold):
+            self.read("caption-0.vtt")
+        feed.assert_not_called()
+        caption.return_value = "https://video.invalid/show.vtt"
+        for body in (b"WEBVTT\n\n", b"<html/>", b"WEBVTT\n\ninvalid timing"):
+            feed.return_value = body
+            with self.assertRaises(Hold):
+                self.read("caption-0.vtt")
+        feed.return_value = b"WEBVTT\n\n00:00.000 --> 00:01.000\nHi\n"
+        self.assertEqual(self.read("caption-1.vtt"), feed.return_value.decode())
+        caption.assert_called_with(NAME, 1)
+
     def test_fail_closed(self):
         for body in [b"<html/>", b"#EXTM3U\n#EXTINF:2,\n", b"#EXTM3U\n#EXT-X-CONTENT-STEERING:SERVER-URI=\"x\"\n",
                      MASTER.replace(b"mid.m3u8", b"https://elsewhere.invalid/mid.m3u8"),

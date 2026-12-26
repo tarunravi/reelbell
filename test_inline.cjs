@@ -140,11 +140,12 @@ async function playlist(browser,url){
       if(!target.startsWith(prefix))return route.continue()
       const key=target.slice(prefix.length)
       requested.push(key)
+      if(key==='caption-1.vtt')return route.fulfill({status:409,body:''})
       if(!files.has(key)){
         errors.push('Unregistered playlist request')
         return route.abort()
       }
-      const contentType=key.endsWith('.bin')?'application/octet-stream':'application/vnd.apple.mpegurl'
+      const contentType=key.endsWith('.vtt')?'text/vtt':key.endsWith('.bin')?'application/octet-stream':'application/vnd.apple.mpegurl'
       return route.fulfill({contentType,body:files.get(key)})
     })
     await page.goto(url+'/#library')
@@ -178,6 +179,44 @@ async function playlist(browser,url){
     await page.waitForFunction(()=>Math.abs(document.querySelector('video').currentTime-7)<.1)
     assert(await page.evaluate(()=>Math.abs(teardownPlayer()-7)<.1 && !theater.querySelector('video').src))
     await page.waitForFunction(()=>Math.abs(state.history[vod.id].position-7)<.1)
+    // Use different advertised variant sizes for the same small generated fixture.
+    // A 720p selection must not request the 1080p variant, even when it appears first.
+    requested.length=0
+    files.set('master.m3u8',[
+      '#EXTM3U',
+      '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="au",NAME="Japanese",LANGUAGE="ja",DEFAULT=YES,AUTOSELECT=YES,URI="'+file(2)+'.m3u8"',
+      ...[['1920x1080',1800000,6],['1280x720',800000,1],['640x360',350000,7]].flatMap(([size,rate,key])=>[
+        '#EXT-X-STREAM-INF:RESOLUTION='+size+',BANDWIDTH='+rate+',CODECS="avc1.64000c,mp4a.40.2",AUDIO="au"',
+        file(key)+'.m3u8'
+      ]),''
+    ].join('\n'))
+    files.set(file(7)+'.m3u8',files.get(file(1)+'.m3u8'))
+    files.set('caption-0.vtt','WEBVTT\n\n00:00:00.100 --> 00:00:09.500\nEspañol\n')
+    files.set('caption-2.vtt','WEBVTT\n\n')
+    files.set('caption-3.vtt','WEBVTT\n\n00:00:00.100 --> 00:00:09.500\nEnglish dialogue\n')
+    await page.evaluate(()=>{
+      window.subbed={...vod,quality:'720p',language:'Sub',captions:[
+        {language:'spa',label:'Spanish'},{language:'eng',label:'English'},
+        {language:'eng',label:'English 2'},{language:'eng',label:'English 3'}
+      ]}
+      return openPlayer(subbed,1,hooks)
+    })
+    const visibleCue=text=>page.waitForFunction(text=>Array.from(document.querySelector('video').textTracks)
+      .some(t=>t.mode==='showing' && t.activeCues?.[0]?.text===text),text)
+    await visibleCue('English dialogue')
+    assert.deepEqual(requested.filter(k=>k.endsWith('.vtt')),['caption-1.vtt','caption-2.vtt','caption-3.vtt'])
+    assert(requested.includes(file(1)+'.m3u8') && !requested.includes(file(6)+'.m3u8'))
+    await page.click('[data-cmd=languages]')
+    await page.click('[data-subtitle="0"]')
+    await visibleCue('Español')
+    await page.click('[data-cmd=languages]')
+    await page.click('[data-subtitle="off"]')
+    assert.equal(await page.locator('video track').count(),0)
+    await page.evaluate(()=>openPlayer({...subbed,language:'Dub'},0,hooks))
+    await page.waitForFunction(()=>document.querySelector('video').currentTime>.15)
+    assert.equal(await page.locator('video track').count(),0)
+    await page.evaluate(()=>teardownPlayer())
+    assert.deepEqual(await page.evaluate(()=>failures),[])
     files.set('master.m3u8','#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\n/other.bin\n#EXT-X-ENDLIST\n')
     await page.evaluate(()=>openPlayer(vod,3,hooks))
     await page.waitForFunction(()=>failures.length>0)
@@ -185,7 +224,7 @@ async function playlist(browser,url){
     await page.evaluate(()=>teardownPlayer())
     assert(writes.some(w=>w.id===id && Math.abs(w.position-7)<.1))
     assert.deepEqual(errors,[])
-    console.log('PASS HLS VOD playback, audio, subtitles, resume, seek, progress and teardown')
+    console.log('PASS HLS VOD playback, quality cap, alternate audio, embedded and sidecar subtitles, resume, seek, progress and teardown')
   } finally {
     await page.close()
     fs.rmSync(dir,{force:true,recursive:true})

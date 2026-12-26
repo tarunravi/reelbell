@@ -152,6 +152,30 @@ def _direct(item):
     return mime == "video/mp4" or hints.get("notWebReady") is False
 
 
+def _captions(item):
+    """Keep only same-host WebVTT sidecars. Labels never come from provider markup."""
+    from media import LANGUAGES
+    address = _address(item["url"])
+    rows = item.get("subtitles")
+    if not address.path.lower().endswith(".m3u8") or not isinstance(rows, list):
+        return ()
+    result = {}
+    for row in rows[:32]:
+        if not isinstance(row, dict) or row.keys() & {"headers", "proxyHeaders", "cookies"}:
+            continue
+        lang = row.get("lang") or row.get("language")
+        if not isinstance(lang, str) or not re.fullmatch("[a-z]{2,3}", lang):
+            continue
+        try:
+            parsed = _address(row.get("url"))
+        except Hold:
+            continue
+        if parsed.hostname != address.hostname or not parsed.path.lower().endswith(".vtt"):
+            continue
+        result[row["url"]] = (lang, LANGUAGES.get(lang, "English" if lang == "en" else lang.upper()))
+    return tuple((url, lang, name) for url, (lang, name) in result.items())[:12]
+
+
 def _choices(data):
     streams = data.get("streams")
     require(isinstance(streams, list))
@@ -169,7 +193,7 @@ def _choices(data):
             tags.append("Sub")
         if re.search(r"\bdub(?:bed|s)?\b", text):
             tags.append("Dub")
-        choices[item["url"]] = (quality, " + ".join(tags))
+        choices[item["url"]] = (quality, " + ".join(tags), _captions(item))
         if len(choices) == MAX_RESULTS:
             break
     return choices
@@ -209,13 +233,22 @@ class Indexes:
             self._prune(time.monotonic())
             return [dict(v[3]) for v in self.links.values()]
 
+    def caption(self, ident, index):
+        with self.owner.lock:
+            self._prune(time.monotonic())
+            if ident in self.links:
+                tracks = self.links[ident][4]
+                if 0 <= index < len(tracks):
+                    return tracks[index][0]
+        raise Hold("Subtitle track unavailable.")
+
     def resolve(self, ident):
         with self.owner.lock:
             now = time.monotonic()
             self._prune(now)
             if ident in self.links:
-                target, _, link, row = self.links.pop(ident)
-                self.links[ident] = (target, now + IDLE_SECONDS, link, row)
+                target, _, link, row, captions = self.links.pop(ident)
+                self.links[ident] = (target, now + IDLE_SECONDS, link, row, captions)
                 return link
 
     def _fetch(self, row, target):
@@ -286,12 +319,19 @@ class Indexes:
                     continue
                 results = []
                 groups.append(results)
-                for link, (quality, language) in choices.items():
+                for link, (quality, language, captions) in choices.items():
                     ident = key((target, link))
                     item = dict(id=ident, title=title, source=name, kind="Stream", episode=code,
                                 year=year, language=language, quality=quality)
+                    if captions:
+                        counts = {}
+                        item["captions"] = []
+                        for _, lang, label in captions:
+                            counts[lang] = number = counts.get(lang, 0) + 1
+                            name = label if number == 1 else f"{label} · {number}"
+                            item["captions"].append(dict(language=lang, label=name))
                     self.links.pop(ident, None)
-                    self.links[ident] = (target, now + IDLE_SECONDS, link, item)
+                    self.links[ident] = (target, now + IDLE_SECONDS, link, item, captions)
                     results.append(item)
             while len(self.links) > MAX_LINKS:
                 del self.links[next(iter(self.links))]

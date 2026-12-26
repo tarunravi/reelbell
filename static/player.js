@@ -128,6 +128,45 @@ const openPlayer = (() => {
     video.append(element)
     element.track.mode='hidden'
   }
+  function clearSidecar(){
+    const old=video.querySelector('track[data-sidecar]')
+    if(!old)return
+    old.onload=old.onerror=null
+    old.track.mode='disabled'
+    old.remove()
+  }
+  function loadSidecar(failed=new Set()){
+    clearSidecar()
+    const selected=current.captions[current.subtitle]
+    if(!selected)return
+    const element=document.createElement('track')
+    element.dataset.sidecar=selected.index
+    element.kind='subtitles'
+    element.label=selected.label
+    element.srclang=selected.language
+    element.onerror=()=>{
+      if(element.parentNode!==video)return
+      failed.add(selected.index)
+      const available=current.captions.filter(row=>!failed.has(row.index))
+      const next=available.find(row=>row.language===selected.language)||available[0]
+      current.subtitle=next?.index??null
+      loadSidecar(failed)
+      drawTracks()
+      note(next?'Trying '+next.label+' subtitles.':'No subtitle track could load.')
+    }
+    element.onload=()=>{
+      if(element.parentNode!==video)return
+      const cues=Array.from(element.track.cues||[])
+      if(!cues.some(cue=>cue.endTime>cue.startTime && cue.text?.trim())){
+        element.onerror()
+        return
+      }
+      element.track.mode='showing'
+    }
+    element.src='/hls/'+current.entry.id+'/caption-'+selected.index+'.vtt'
+    video.append(element)
+    element.track.mode='hidden'
+  }
   function streamTracks(){
     const rows=list=>Array.from(list||[],(track,index)=>({
       index,label:track.name||track.label||track.lang||track.language||'Track '+(index+1)
@@ -135,16 +174,21 @@ const openPlayer = (() => {
     const audio=hls?hls.audioTracks:video.audioTracks
     const subs=hls?hls.subtitleTracks:video.textTracks
     current.info.audio=rows(audio)
-    current.info.subtitles=rows(subs)
+    current.info.subtitles=current.captions||rows(subs)
     current.audio=hls?hls.audioTrack:Array.from(audio||[]).findIndex(t=>t.enabled)
-    const sub=hls?hls.subtitleTrack:Array.from(subs).findIndex(t=>t.mode==='showing')
-    current.subtitle=sub<0?null:sub
+    if(!current.captions){
+      const sub=hls?hls.subtitleTrack:Array.from(subs).findIndex(t=>t.mode==='showing')
+      current.subtitle=sub<0?null:sub
+    }
     drawTracks()
   }
   function selectStreamTrack({audio,subtitle}){
     if(audio!==undefined){
       if(hls)hls.audioTrack=Number(audio)
       else video.audioTracks[Number(audio)].enabled=true
+    }else if(current.captions){
+      current.subtitle=subtitle==='off'?null:Number(subtitle)
+      loadSidecar()
     }else if(hls){
       hls.subtitleTrack=subtitle==='off'?-1:Number(subtitle)
     }else{
@@ -288,6 +332,7 @@ const openPlayer = (() => {
     hidePreview()
     // Detach the old listeners before cancelling a pending seek or play().
     events.abort()
+    clearSidecar()
     if(hls){
       const previous=hls
       hls=null
@@ -337,11 +382,22 @@ const openPlayer = (() => {
         super.load(context,config,callbacks)
       }
     }
+    const limit=Number(/^(\d{3,4})p$/i.exec(current.entry.quality)?.[1])
     hls=new Hls({
       enableWorker:false,enableInterstitialPlayback:false,lowLatencyMode:false,
-      loader:StreamLoader,startPosition:at
+      autoStartLoad:!limit,loader:StreamLoader,startPosition:at,renderTextTracksNatively:!current.captions
     })
     const types=Hls.Events
+    if(limit)hls.on(types.MANIFEST_PARSED,(_,data)=>{
+      if(source!==video || !hls)return
+      // Pin the initial variant before fetching fragments, then allow adaptive downshifts.
+      const cap=data.levels.findLastIndex(level=>level.height>0 && level.height<=limit)
+      if(cap>=0){
+        hls.autoLevelCapping=cap
+        hls.startLevel=cap
+      }
+      hls.startLoad(at)
+    })
     hls.on(types.ERROR,(_,data)=>{if(data.fatal)fail()})
     hls.on(types.LEVEL_LOADED,(_,data)=>{if(data.details.live)fail()})
     for(const event of [types.AUDIO_TRACKS_UPDATED,types.AUDIO_TRACK_SWITCHED,
@@ -460,6 +516,7 @@ const openPlayer = (() => {
     if(current.hls){
       try{loadPlaylist(entry.id,at)}
       catch{return error(remoteError())}
+      if(current.captions)loadSidecar()
     }else{
       video.src=current.remote?'/watch/'+entry.id:direct?'/play/'+entry.id:'/stream/'+entry.id+params
       if(current.subtitle!=null)showSubtitles()
@@ -514,6 +571,12 @@ const openPlayer = (() => {
     try{
       if(session.remote){
         session.info={direct:true,duration:0}
+        if(session.hls && Array.isArray(entry.captions) && entry.captions.length){
+          session.captions=entry.captions.map(({language,label},index)=>({language,label,index}))
+          session.info.subtitles=session.captions
+          const english=session.captions.find(row=>/^eng?(?:[-_]|$)/i.test(row.language)||/^english\b/i.test(row.label))
+          session.subtitle=entry.language==='Sub'?english?.index??0:null
+        }
         load(start,true)
         return
       }

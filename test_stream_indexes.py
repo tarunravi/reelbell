@@ -34,6 +34,25 @@ class IndexTests(unittest.TestCase):
         self.streams = Streams(self.store, self.read)
         self.addCleanup(self.streams.indexes.pool.shutdown)
 
+    def test_private_same_origin_captions(self):
+        source = self.streams.add(SOURCE)
+        url = "https://cdn.invalid/episode.m3u8"
+        track = {"url": "https://cdn.invalid/episode.vtt?sig=private", "lang": "eng", "label": "<b>spam</b>"}
+        bad = [dict(track, url=v) for v in ("https://localhost/sub.vtt", "https://other.invalid/sub.vtt",
+                                           "http://cdn.invalid/file.vtt", "https://cdn.invalid/playlist.m3u8")]
+        self.read.return_value = data({"streams": [{"url": url, "subtitles": [
+            *bad, track, track, dict(track, lang="x & URL"), dict(track, url="https://cdn.invalid/alt.vtt")]}]})
+        item, = self.streams.index_items(SERIES)
+        self.assertEqual(item["captions"], [dict(language="eng", label="English"),
+                                            dict(language="eng", label="English · 2")])
+        self.assertNotRegex(json.dumps(item), "private|invalid|spam|sig=")
+        self.assertEqual(self.streams.indexes.caption(item["id"], 0), track["url"])
+        with self.assertRaises(Hold):
+            self.streams.indexes.caption(item["id"], -1)
+        self.streams.remove(source["id"])
+        with self.assertRaises(Hold):
+            self.streams.indexes.caption(item["id"], 0)
+
     def test_imdb_routes_and_private_playback(self):
         source = self.streams.add(SOURCE)
         self.read.assert_called_once_with(SOURCE["url"], FEED_LIMIT)

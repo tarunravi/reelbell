@@ -118,7 +118,7 @@ class Handler(BaseHTTPRequestHandler):
             cover = re.fullmatch(r"/screen-cover/([0-9a-f]{32})", path)
             if cover:
                 return self.send(*app.directory.screen_poster(cover[1]))
-            hls = re.fullmatch(r"/hls/([0-9a-f]{32})/(master\.m3u8|[0-9a-f]{32}\.(?:bin|m3u8))", path)
+            hls = re.fullmatch(r"/hls/([0-9a-f]{32})/(master\.m3u8|caption-[0-9]{1,2}\.vtt|[0-9a-f]{32}\.(?:bin|m3u8))", path)
             if hls:
                 return hls_relay.serve(self, app.streams, hls[1], hls[2])
             if path == "/watch/sample":
