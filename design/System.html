@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Reelbell · How a new episode gets to your TV</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0}
+#preview{max-width:980px;margin:auto;font:15px/1.45 system-ui,sans-serif}
+#system{--night:#101418;--muted:#bdc9d0;--gold:#ffcc81;--line:#2c343b;--green:#93e2bb;--red:#ffae9d;color:#fff7eb;background:var(--night);border-radius:var(--radius,14px);overflow:hidden;color-scheme:dark}
+#system :where(h1,h2,h3,p){margin:0;color:inherit}
+#system button,#system select{font:inherit;cursor:pointer;color:inherit;border-radius:8px;background:none;border:0;padding:9px 12px}
+#system :focus-visible{outline:3px solid #ffe6b8;outline-offset:3px}
+#system button:hover,#system select:hover{background:#293038}
+#hero{position:relative;isolation:isolate;padding:20px 24px 22px;background:linear-gradient(115deg,#131b2b 30%,#264362 78%,#182032);overflow:hidden}
+#hero svg{position:absolute;right:0;top:0;height:100%;width:auto;z-index:-2;mask-image:linear-gradient(90deg,transparent,#000 26%)}
+#hero:after{content:"";background:linear-gradient(92deg,#111a2a 10%,#111a2ac4 39%,transparent 70%);position:absolute;inset:0;z-index:-1}
+#system .kicker{font-size:11px;letter-spacing:1.8px;text-transform:uppercase;font-weight:700;color:var(--gold);line-height:1.4}
+#system h1{font:normal clamp(34px,6vw,56px)/1.08 Georgia,serif;letter-spacing:-.045em;margin:9px 0 6px}
+#hero p{font-size:14px;color:#e9edf2}
+#map{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin:20px 0 14px}
+#map article{position:relative;padding:0 22px;border-left:1px solid #36414a}
+#map article:first-child{border-left:0}
+#map article+article:before{content:'→';position:absolute;top:0;left:-12px;text-align:center;width:24px;color:#93a2b1;background:var(--night);font-size:17px}
+#map svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;display:block;color:#aebccc}
+#map .current svg,#map .current h2{color:var(--gold)}
+#system h2{font-size:17px;line-height:1.18;margin:9px 0 6px;font-weight:650;letter-spacing:-.02em}
+#map p{font-size:14px;color:var(--muted);line-height:1.42;max-width:32ch}
+#system .store{display:flex;align-items:center;gap:12px;background:#1f292c;padding:12px 16px;margin:18px 20px;border-radius:8px;font-size:14px;color:#c5d2d7}
+.store b{flex-shrink:0;color:#c3f5dc}
+.store span{border-left:1px solid #48605f;padding-left:12px}
+#demo{background:#181e24;padding:16px 22px 20px;border-top:1px solid var(--line)}
+#setup,#run{display:flex;gap:12px;align-items:center}
+#setup{padding-bottom:15px;border-bottom:1px solid #ffffff18}
+#setup label{color:var(--muted);font-weight:500;font-size:13px}
+#setup select{border:1px solid #4b5866;min-width:0;padding:7px 10px;background:#1c242c;font-size:14px}
+#setup option{background:#1c242c}
+#setup #reset{margin-left:auto;font-size:14px;color:#d1dbe4}
+#live{padding:15px 0}
+#system h3{font:normal 27px/1.2 Georgia,serif;letter-spacing:-.025em;margin:6px 0}
+#live p{overflow-wrap:anywhere;color:#d0d9e1;max-width:75ch}
+#run{flex-wrap:wrap}
+#run #next{background:var(--gold);color:#14181b;font-weight:680;padding:11px 16px;min-height:44px}
+#run #next:hover{background:#ffe1b0}
+#run #count{font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+#live[data-tone=stop] .kicker{color:var(--red)}
+#live[data-tone=ok] .kicker{color:var(--green)}
+#system details{font-size:14px;padding:0 22px}
+#system summary{cursor:pointer;color:#d9e0e5;padding:12px 0;font-weight:560}
+#system details p{padding:0 0 12px;color:var(--muted)}
+#system details b{color:var(--gold)}
+@media(max-width:670px){
+ #map{margin:14px 0;gap:12px;grid-template-columns:minmax(0,1fr)}
+ #map article{padding:0 15px 0 53px;border:0}
+ #map svg{position:absolute;top:2px;left:17px;width:22px}
+ #map article+article:before{display:none}
+ #map h2{font-size:16px;margin:0 0 2px}
+ #map p{font-size:13px;max-width:none}
+ #system .store{margin:13px 15px;display:block;padding:9px 12px;font-size:13px}
+ .store span{border:0;padding:0;display:block}
+ #hero{padding:16px}
+ #hero:after{background:linear-gradient(90deg,#111a2a 10%,#111a2ac4 49%,transparent 90%)}
+ #hero svg{right:-32px}
+ #hero p{font-size:13px}
+ #hero .kicker{font-size:10px;letter-spacing:1px}
+ #demo{padding:13px 15px 16px}
+ #system details{padding:0 16px}
+ #setup,#run{gap:8px}
+ #setup label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ #setup select{flex:1}
+ #setup #reset{padding:8px 3px}
+ #live p{font-size:14px}
+ #system h3{font-size:23px}
+ #run #next{flex:1 1 100%;font-size:15px}
+ #run #count{margin:auto;font-size:12px}
+}
+</style>
+<main id="preview"><div id="system">
+<div id="hero">
+<svg viewBox="0 0 470 150" aria-hidden="true">
+ <defs>
+  <linearGradient id="disc" x1="0" y1="1" x2=".85" y2=".1"><stop stop-color="#43648e"/><stop offset=".62" stop-color="#8db2d7"/><stop offset="1" stop-color="#f5e3c2"/></linearGradient>
+  <pattern id="sky" width="97" height="71" patternUnits="userSpaceOnUse"><path d="M11 14h1m19 21h2m22-14h1m29 28h1m-45 12h1M2 51h1m66 9h2" stroke="#cceaff" stroke-linecap="round"/></pattern>
+ </defs>
+ <path fill="url(#sky)" d="M0 0H470V150H0Z" opacity=".56"/>
+ <g transform="translate(325 76) rotate(-22)">
+  <ellipse rx="125" ry="19" fill="none" stroke="#e2d7ba" stroke-width="5"/>
+  <ellipse rx="141" ry="24" fill="none" stroke="#cce8ff" stroke-width="1.1"/>
+  <circle r="56" fill="url(#disc)"/>
+  <path d="M-56 0A56 56 0 0 0 37 42Q-11 54-37-42A56 56 0 0 0-56 0Z" fill="#3d5a7c"/>
+  <path d="M-125 0A125 19 0 0 0 125 0" fill="none" stroke="#f1deba" stroke-width="5"/>
+  <path d="M-141 0A141 24 0 0 0 141 0" fill="none" stroke="#cce8ff" stroke-width="1.1"/>
+ </g>
+ <circle cx="436" cy="29" r="6" fill="#e5d4ac"/>
+ <path fill="#1b2c47" d="M0 122L217 108 260 130 313 124 358 130 409 102 470 115V150H0Z"/>
+ <path fill="#101418" d="M0 129L191 121 266 137 332 131 349 134 386 123 410 129 470 106V150H0Z"/>
+ <path stroke="#101418" stroke-width="2" fill="#101418" d="M384 122v-13m-8-5a8 8 0 0 0 15-5Zm3 15 9 0-4-8Z"/>
+</svg>
+<div class="kicker">Reelbell &nbsp; / &nbsp; Offline demo</div>
+<h1>Orbit Seven</h1>
+<p>Season 1 &nbsp; · &nbsp; Episode 3</p>
+</div>
+<div id="map" aria-label="How Reelbell works">
+ <article id="rss">
+  <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="5" cy="19" r="1.5" fill="currentColor"/><path d="M3 11a10 10 0 0 1 10 10M3 3a18 18 0 0 1 18 18"/></svg>
+  <h2>RSS watcher</h2><p>Scans your feeds, retries missed checks and flags new episodes once.</p>
+ </article>
+ <article id="app">
+  <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="15" rx="3"/><path d="M8 21h8M10 7l5 3.5-5 3.5Z"/></svg>
+  <h2>Watch app</h2><p>You follow a show, choose a release and play it on your TV or browser.</p>
+ </article>
+ <article id="torrent">
+  <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v13m-5-5 5 5 5-5M3 14v5q0 2 2 2h14q2 0 2-2v-5"/></svg>
+  <h2>Torrent manager</h2><p>Inspects files, controls qBittorrent and verifies the finished video.</p>
+ </article>
+</div>
+<div class="store"><b>Local library</b><span>Play and resume verified videos even when qBittorrent is offline.</span></div>
+<div id="demo">
+ <div id="setup">
+  <label for="scenario">Try a case</label>
+  <select id="scenario">
+   <option value="retry">Connection lost at 38%</option>
+   <option value="ok">Normal download</option>
+   <option value="double">Two feeds, same episode</option>
+   <option value="feed">RSS feed unavailable</option>
+   <option value="first">Offline when following</option>
+   <option value="wrong">Wrong episode</option>
+   <option value="pending">File list missing</option>
+   <option value="extra">Unexpected extra file</option>
+   <option value="extension">Unsupported file type</option>
+   <option value="broken">Fake MP4 file</option>
+   <option value="exhaust">Client stays offline</option>
+  </select>
+  <button id="reset" type="button">↺ Reset</button>
+ </div>
+ <div id="live" role="status" aria-live="polite" aria-atomic="true">
+   <div class="kicker" id="actor"></div>
+   <h3 id="title"></h3>
+   <p id="why"></p>
+ </div>
+ <div id="run"><button id="next" type="button"></button><button id="dismiss" type="button" hidden>Dismiss</button><span id="count"></span></div>
+</div>
+<details><summary>Who calls what?</summary>
+<p><b>Watch app → RSS watcher.</b> The app saves the shows and seasons you follow. The watcher polls your enabled feeds on a timer, matches the series and episode, then notifies the app. Following alone starts no download.</p>
+<p><b>Watch app → torrent manager.</b> Your choice starts a file check. The manager holds incomplete metadata and rejects extra files or unsafe paths. It adds a checked torrent in a stopped state and reads the file list back from qBittorrent before starting it. A different client can use the same rules.</p>
+<p><b>Torrent manager → local library → watch app.</b> The manager checks the actual MP4 or MKV file in isolation for H.264 video and AAC audio, then adds one verified copy. The player reads that file and saves your position locally. No feed or client credentials go to the player.</p>
+<p>All changes here are simulated. This demo reads no network or media files.</p>
+</details>
+</div></main>
+<script>
+'use strict'
+const $ = id => document.getElementById(id)
+const names = {app:'Watch app', rss:'RSS watcher', torrent:'Torrent manager'}
+let next, transfers, copies, kind
+function show(who, title, why, action, go, tone=''){
+ for (const id of Object.keys(names)) $(id).classList.toggle('current',who===id)
+ $('actor').textContent=names[who]
+ $('title').textContent=title
+ $('why').textContent=why
+ $('live').dataset.tone=tone
+ $('dismiss').hidden=go!==includeRecovered
+ $('next').textContent=action
+ $('count').textContent=transfers+' download'+(transfers===1?'':'s')+'  ·  '+copies+' playable'
+ next=go
+}
+function reset(){
+ kind=$('scenario').value
+ transfers=copies=0
+ show('app','Follow Orbit Seven','You watched episode 2. North Pier and Lantern are your only RSS feeds. Ask Reelbell to tell you when episode 3 arrives.','Follow season 1 →',poll)
+}
+function recovered(){
+ show('app','While North Pier was offline','Episode 3 is on the first list we could read. We can’t tell when it arrived. Show it once or dismiss it on both feeds. Neither choice starts a download.','Show episode 3 →',includeRecovered)
+}
+function includeRecovered(){
+ show('app','Episode 3 is available','Orbit Seven S01E03 is listed in 1080p. The app remembers your choice. Choose this release to check its files.','Choose 1080p →',inspect)
+}
+$('dismiss').addEventListener('click',()=>{
+ show('app','Episode 3 dismissed','The other feed lists episode 3 too. Your choice still applies. Keep watching both feeds for episode 4.','Restart demo →',reset)
+})
+function poll(){
+ if(kind==='first')return show('rss','First check failed','North Pier is offline. There is no earlier list to compare against. Lantern is still being checked.','Retry in 1 minute →',recovered)
+ if(kind==='feed')return show('rss','North Pier is offline','Keep the last good list and show its age. Retry the feed after 1, 2 and 4 minutes. If all three checks fail, notify the owner.','Retry in 1 minute →',found)
+ found()
+}
+function found(){
+ const duplicate=kind==='double'
+ show('rss',duplicate?'Two listings, one release':'Episode 3 just appeared',duplicate?'North Pier and Lantern list the same torrent. Both names stay visible under one 1080p option. Choosing it creates at most one transfer.':'North Pier lists Orbit Seven S01E03 in 1080p. The series and season match your watchlist. Check the file list before downloading.', 'Choose 1080p →',inspect)
+}
+function inspect(){
+ if(kind==='wrong')return hold('torrent','Wrong episode','The feed entry says S01E03, but the torrent file list says S01E04. Reelbell blocks this release and keeps watching for episode 3.')
+ if(kind==='pending')return show('torrent','Waiting for a file list','The feed only supplied a magnet. No file list means no download. Check the approved feed again for complete torrent metadata.','Check updated feed →',allowed)
+ if(kind==='extra')return hold('torrent','Extra file blocked','The torrent contains Orbit.Seven.S01E03.1080p.mp4 and setup.exe. Reelbell rejects the entire bundle before sending anything to qBittorrent.')
+ if(kind==='extension')return hold('torrent','Unsupported file blocked','Episode03.zip is an archive. Reelbell only accepts a single .mp4 or .mkv file and never unpacks archives.')
+ allowed()
+}
+function hold(owner,title,reason){
+ show(owner,title,reason,'Try a valid release →',()=>{$('scenario').value='ok';kind='ok';found()},'stop')
+}
+function allowed(){
+ show('torrent','One video on the list','Orbit.Seven.S01E03.1080p.mp4 is the only file. The name, path, size and disk space pass. Now compare the list with qBittorrent while the torrent is stopped.','Check in qBittorrent →',stopped)
+}
+function stopped(){
+ show('torrent','Still stopped','Reelbell confirmed the torrent ID, tag and exact file list in qBittorrent. Only the approved file is selected. No video has downloaded yet.','Start transfer →',start)
+}
+function start(){
+ transfers=1
+ if(kind==='retry'||kind==='exhaust')return show('torrent','Lost contact at 38%','Last seen in qBittorrent as #M03. The manager checks for the same torrent and Reelbell tag before taking any action.','Retry in 1 minute →',retry,'stop')
+ finish()
+}
+function retry(){
+ if(kind==='exhaust')return show('torrent','Client still offline','One minute has passed. Keep #M03 on hold and wait two more minutes before checking again.','Retry in 2 minutes →',secondRetry,'stop')
+ recover()
+}
+function secondRetry(){
+ show('torrent','Still no reply','Three minutes have passed. Wait four more minutes for the final automatic check.','Retry in 4 minutes →',lastRetry,'stop')
+}
+function lastRetry(){
+ show('torrent','Owner review needed','Three retries in seven minutes found no client. Check the connection manually. Reelbell never added a second transfer.','Owner reconnects →',recover,'stop')
+}
+function recover(){
+ show('torrent','Found #M03 at 82%','The client kept downloading. The torrent and tag match. Reelbell reconnects to the original transfer without adding another copy.','Finish transfer →',finish,'ok')
+}
+function finish(){
+ show('torrent','100% downloaded','Transfer #M03 is complete. The file stays outside your library until the manager checks its contents.','Verify file →',verify)
+}
+function verify(){
+ if(kind==='broken')return show('torrent','Video check failed','The .mp4 file has no valid video stream. Reelbell keeps it isolated, never opens it in the player and asks the owner to review.','Reset demo ↺',reset,'stop')
+ copies=1
+ show('app','Episode 3 is ready','The file matches the expected size and contains MP4 video with H.264 and AAC audio. Reelbell added a verified copy to your library.','Play episode 3 →',play,'ok')
+}
+function play(){
+ show('app','Playing from the library','The TV loads your verified video directly from Reelbell. Disconnect qBittorrent and pause the episode.','Pause at 12:45 →',pause,'ok')
+}
+function pause(){
+ show('app','Saved at 12:45','The app saved your position for this episode. Try continuing in a browser with the same profile while the torrent client is offline.','Resume in browser →',resume)
+}
+function resume(){
+ show('app','Resumed at 12:45','One transfer, one library copy. Your browser continues from the saved time without contacting either RSS feed or qBittorrent.','Run again ↺',reset,'ok')
+}
+$('scenario').addEventListener('change',reset)
+$('next').addEventListener('click',()=>next())
+$('reset').addEventListener('click',reset)
+reset()
+</script>
+</html>
