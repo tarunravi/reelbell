@@ -8,15 +8,16 @@ import time
 from urllib.parse import unquote
 
 import episode_guide
+import stream_languages
 from picks import RESOLUTION, QUALITY_NAMES
 from requests_db import integer
 from services import Hold, key, require
 from sources import _address
 
 MAX_INDEXES = 6
-MAX_RESULTS = 4
+MAX_RESULTS = 8
 MAX_LINKS = 256
-WAIT_SECONDS = 9
+WAIT_SECONDS = 16
 IDLE_SECONDS = 600
 FAILED = "Stream indexes didn’t respond. Try again shortly."
 MANIFEST = "Use a public HTTPS index address ending in /manifest.json without a query."
@@ -95,7 +96,7 @@ def _resource(routes, kind):
     return kind if kind in routes else None
 
 
-def _alternatives(video, season, deadline):
+def _alternatives(video, season, deadline, catalog=None):
     _, ident, *numbers = video.split(":")
     try:
         mapping = episode_guide.guide(ident, timeout=max(0, deadline - time.monotonic()))
@@ -114,6 +115,14 @@ def _alternatives(video, season, deadline):
         return alternatives
     number, = numbers
     episode = mapping["episodes"].get(number)
+    # A completely empty guide can still carry a verified entry-level Kitsu ID.
+    # Only use local numbering within a finished first-season catalog entry.
+    if not mapping["episodes"] and mapping["kitsu"] and int(season) == 1 and catalog is not None:
+        with catalog.lock:
+            entry = next((r for r in catalog.known_rows() if r.get("id") == int(ident)), None)
+        if (entry and entry.get("status") == "FINISHED" and entry.get("format") in ("TV", "ONA", "OVA")
+                and type(entry.get("episodes")) is int and 1 <= int(number) <= entry["episodes"]):
+            return [("kitsu", f"kitsu:{mapping['kitsu']}:{number}")]
     if not episode or int(number) not in (episode["episode"], episode.get("absolute")):
         return []
     alternatives = []
@@ -207,7 +216,7 @@ def _choices(data):
         if not _direct(item) or item["url"] in choices:
             continue
         # Only canonical tags from these untrusted strings can reach the UI.
-        text = " ".join(value[:128] for name in ("title", "name", "description")
+        text = " ".join(value[:128] for name in ("title", "name", "description", "language", "lang")
                         if isinstance(value := item.get(name), str)).casefold()
         if re.search(r"\b(?:you must sign in|sign in to|subscription required|requires? a subscription|"
                      r"setup required|configuration required|please configure|configure (?:this|the) add-?on)\b", text):
@@ -224,10 +233,24 @@ def _choices(data):
         language = " + ".join(tags)
         if re.search(r"\b(?:legendad|dublad)[oa]s?\b", text):
             language += " · PT"
-        choices[item["url"]] = (quality, language, _captions(item))
-        if len(choices) == MAX_RESULTS:
+        choices[item["url"]] = (quality, language, _captions(item), re.sub(r"https?://\S+", "", text))
+        if len(choices) == 40:
             break
     return choices
+
+
+def _matching(choices, prefs, row):
+    selected = {}
+    for link, (quality, language, captions, text) in (choices or {}).items():
+        if prefs:
+            result = stream_languages.select(text, captions, prefs, stream_languages.provider(row))
+            if not result:
+                continue
+            language, captions = result
+        selected[link] = quality, language, captions
+        if len(selected) == MAX_RESULTS:
+            break
+    return selected
 
 
 class Indexes:
@@ -237,6 +260,7 @@ class Indexes:
         self.limit = limit
         self.pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="stream-index")
         self.pending = {}
+        self.catalog = None
         self.cache = {}
         self.links = {}
 
@@ -314,12 +338,14 @@ class Indexes:
             self.pending[target] = self.pool.submit(self._fetch, row, target)
             return self.pending[target]
 
-    def _targets(self, kind, video, body):
+    def _targets(self, kind, video, body, prefs):
         # Give every index its own ordered queue under a single deadline. A slow
         # native index must not block another provider that only accepts Kitsu.
         deadline = time.monotonic() + WAIT_SECONDS
         with self.owner.lock:
-            sources = {k: r for k, r in self.owner.store.all("streams").items() if r["kind"] == "index"}
+            sources = {k: r for k, r in self.owner.store.all("streams").items() if r["kind"] == "index"
+                       and k == body.get("index", k)
+                       and (not prefs or stream_languages.provider(r) in (None, *prefs.values()))}
         queues = {source: [(kind, video)] for source in sources}
         attempted = {source: [] for source in sources}
         pending = {}
@@ -337,7 +363,7 @@ class Indexes:
                         continue
                     pending.pop(source, None)
                     if (active.get(source, {}).get("revision") != row["revision"]
-                            or (tried and self.cache.get(tried[-1], (0, None))[1])):
+                            or (tried and _matching(self.cache.get(tried[-1], (0, None))[1], prefs, row))):
                         del queues[source]
                         continue
                     while queue:
@@ -345,13 +371,15 @@ class Indexes:
                         resource = _resource(row["routes"], prefix)
                         if not resource:
                             continue
-                        target = (source, resource, candidate)
+                        if prefix in ("kitsu", "anilist") and resource == "series" and prefix + "-anime" in row["routes"]:
+                            queue.insert(0, (prefix + "-anime", candidate))
+                        target = (source, "anime" if resource.endswith("-anime") else resource, candidate)
                         tried.append(target)
                         task = self._schedule(row, target, body.get("refresh"), now)
                         if task:
                             pending[source] = task
                             break
-                        if self.cache.get(target, (0, None))[1]:
+                        if _matching(self.cache.get(target, (0, None))[1], prefs, row):
                             del queues[source]
                             break
                     else:
@@ -360,16 +388,16 @@ class Indexes:
                         else:
                             del queues[source]
             if need_mapping:
-                alternatives = _alternatives(video, body.get("season"), deadline)
+                alternatives = _alternatives(video, body.get("season"), deadline, self.catalog)
                 for queue in queues.values():
                     queue.extend(alternatives)
                 alternate_kinds = ()
             elif pending:
                 wait(pending.values(), timeout=max(0, deadline - time.monotonic()), return_when=FIRST_COMPLETED)
         ordered = sorted(sources, key=lambda s: sources[s]["name"].casefold())
-        return [(attempted[s], sources[s]["name"]) for s in ordered if attempted[s]]
+        return [(attempted[s], sources[s]) for s in ordered]
 
-    def lookup(self, body):
+    def lookup(self, body, prefs=None, notes=None):
         selection = _selection(body)
         if not selection:
             return []
@@ -378,22 +406,29 @@ class Indexes:
         require(isinstance(title, str) and 0 < len(title.strip()) <= 160, "Check the title.")
         year = body.get("year")
         year = integer(year, 1900, 2099, "year") if year not in (None, "") else ""
-        targets = self._targets(kind, video, body)
+        targets = self._targets(kind, video, body, prefs)
         groups = []
         with self.owner.lock:
             now = time.monotonic()
-            for attempts, name in targets:
+            for attempts, row in targets:
+                name = row["name"]
+                if not attempts:
+                    if notes is not None:
+                        notes.append(name + " · no compatible episode ID" if code else name + " · no compatible film ID")
+                    continue
                 # A valid empty response is still useful if the next endpoint failed.
                 for target in reversed(attempts):
                     _, choices = self.cache.get(target, (0, None))
                     if choices is not None:
                         break
                 else:
+                    if notes is not None:
+                        notes.append(name + " · no response")
                     continue
                 results = []
                 groups.append(results)
-                for link, (quality, language, captions) in choices.items():
-                    ident = key((target, link))
+                for link, (quality, language, captions) in _matching(choices, prefs, row).items():
+                    ident = key((target, link, language, captions))
                     item = dict(id=ident, title=title, source=name, kind="Stream", episode=code,
                                 year=year, language=language, quality=quality)
                     if captions:
@@ -406,8 +441,10 @@ class Indexes:
                     self.links.pop(ident, None)
                     self.links[ident] = (target, now + IDLE_SECONDS, link, item, captions)
                     results.append(item)
+                if not results and notes is not None:
+                    notes.append(name + (" · no language match" if choices else " · no direct video"))
             while len(self.links) > MAX_LINKS:
                 del self.links[next(iter(self.links))]
-        require(not targets or groups, FAILED)
+        require(notes is not None or not any(a for a, _ in targets) or groups, FAILED)
         # Let each index offer one candidate before filling the remaining probe slots.
         return [row for batch in zip_longest(*groups) for row in batch if row]

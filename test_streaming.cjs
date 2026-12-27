@@ -60,6 +60,8 @@ module.exports=async function streamingFlows(browser,url){
     await page.getByText('VPN connected').waitFor()
     await page.getByText('Evening <TV>').waitFor()
     assert.equal(await page.locator('#stream-directory a').count(),0)
+    assert.equal(await page.locator("#web-sites").count(),0)
+    assert.equal(await page.locator('#streaming a[href^="http"],#streaming iframe').count(),0)
     assert(!calls.includes('stream_check'))
     await fit()
     await page.click('[data-stream=sample]')

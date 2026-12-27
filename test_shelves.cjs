@@ -39,6 +39,12 @@ module.exports=async function shelves(browser,origin){
     }
     await page.goto(origin)
     await page.waitForSelector('#chart-anime .match-card')
+    await page.click('[data-days="30"]')
+    await page.waitForSelector('#chart-anime .match-card')
+    assert.equal(await page.locator('[data-days="30"]').getAttribute('aria-pressed'),'true')
+    await page.click('[data-days="7"]')
+    await page.waitForSelector('#chart-anime .match-card')
+    await page.evaluate(()=>scrollTo(0,0))
     await fit('home')
     if(phone){
       await page.evaluate(()=>scrollTo(0,document.body.scrollHeight))
@@ -91,6 +97,39 @@ module.exports=async function shelves(browser,origin){
     await page.click('[data-pair]')
     await page.getByText('00123456').waitFor()
     await fit('pairing')
+    fixtures.books={saved:[{id:"test",title:"Audio test book",author:"Author",chapters:[
+      {id:"a".repeat(32),title:"First chapter"},{id:"b".repeat(32),title:"Last chapter"}]}]}
+    await page.goto(origin+'/#settings')
+    await page.waitForSelector('.prefs')
+    await fit('chart-settings')
+    await page.selectOption('.prefs select','archive')
+    await page.click('.prefs a[href="#books"]')
+    await page.click('.saved button')
+    assert.equal(await page.inputValue('#books form select'),'archive')
+    assert.equal(await page.innerText('#books h3'),'First chapter')
+    assert.equal(await page.getAttribute('#books [download]','href'),'/listen/test/'+'a'.repeat(32)+'.mp3')
+    await fit('audio-library')
+    // Exercise the chart-led home independently of a local library.
+    home.library=[]
+    home.splitChecks=true
+    home.languages={dub:'en',sub:'en'}
+    home.streams.sources=['North','South · PT'].map((name,i)=>({id:String(i).repeat(32),kind:'index',name}))
+    fixtures.title_info={}
+    fixtures.episode_guide=[]
+    fixtures.stream_anime=charts
+    fixtures.picks=[]
+    fixtures.stream_choices={rows:[],message:'North · no direct video'}
+    await page.goto(origin+'/#home')
+    await page.reload()
+    await page.waitForSelector('#premiere h1')
+    await fit('chart-home')
+    await page.click('.feature-nav button:last-child')
+    await page.click('[data-feature-play]')
+    await page.click(".servers summary")
+    await page.waitForSelector('#provider-checks',{state:"attached"})
+    await page.getByText('Skipped · language',{exact:false}).waitFor()
+    assert.match(await page.innerText('#provider-checks'),/North.*no direct video/)
+    await fit('provider-status')
     assert.deepEqual(errors,[])
     await page.close()
     console.log('PASS feature, shelves, browse filters and connection setup',width)

@@ -49,6 +49,43 @@ class TestStreamChoices(unittest.TestCase):
     def add(self, title, name="one"):
         return self.streams.add(dict(name=title, kind="video", url=BASE + name + ".mp4?token=private"))
 
+    def archive_result(self, title, files, year=2001, host="dn123.us.archive.org"):
+        self.feed.side_effect = [json.dumps(data).encode() for data in (
+            dict(response=dict(docs=[dict(title=title, identifier="fixture", language="eng")])),
+            dict(metadata=dict(title=title, language="eng", date=str(year)), d1=host, dir="/0/items/fixture",
+                 files=[dict(name=name, height=height, length="1450") for name, height in files]))]
+
+    def test_automatic_archive_movie(self):
+        self.archive_result("North Star (2001)", [("trailer.mp4", 2160), ("Film.mp4", 720),
+                                                  ("Film HD.mp4", 1080), ("../bad.mp4", 1080)])
+        body = dict(index="archive", id="tt1234567", title="North Star", year=2001)
+        with patch("stream_client.channel", side_effect=video) as channel:
+            result = self.choices.find(body, dict(dub="en", sub="en"))
+        self.assertEqual(channel.call_count, 2)
+        self.assertEqual([row["quality"] for row in result["rows"]], ["1080p", "720p"])
+        self.assertNotIn("archive.org", json.dumps(result))
+        self.assertTrue(self.streams.resolve(result["rows"][0]["id"]).endswith("/Film%20HD.mp4"))
+
+    def test_automatic_archive_episode_and_cache(self):
+        self.archive_result("North Star (The Complete Series) [2001 - 2003]",
+                            [("S02E03.mp4", 720), ("Season 2 Episode 04.mp4", 1080),
+                             ("S02E03-E04.mp4", 1080), ("1x03.mp4", 1080)])
+        body = dict(SERIES, index="archive", id=123, year=2001)
+        with patch("stream_client.channel", side_effect=video):
+            for ep, quality in [(3, "720p"), (4, "1080p")]:
+                rows = self.choices.find(dict(body, episode=ep), dict(dub="en", sub="en"))["rows"]
+                self.assertEqual([row["quality"] for row in rows], [quality])
+        self.assertEqual(self.feed.call_count, 2)
+
+    def test_automatic_archive_rejects_wrong_movie_and_host(self):
+        body = dict(index="archive", id="tt1234567", title="North Star", year=2001, refresh=True)
+        with patch("stream_client.channel") as channel:
+            for year, host in [(1999, "ia123.us.archive.org"), (2001, "elsewhere.invalid")]:
+                self.archive_result("North Star", [("Film.mp4", 1080)], year, host)
+                self.assertFalse(self.choices.find(body, dict(dub="en", sub="en"))["rows"])
+            self.assertFalse(self.choices.find(body, dict(dub="off", sub="en"))["rows"])
+            channel.assert_not_called()
+
     def test_exact_episode_only(self):
         for i, tag in enumerate(("S02E03-04", "S01E03", "S02E04", "S02", "Movie", "S02E03 Trailer",
                                  "S02E03E04", "New S02E03", "Episode 3", "3rd Season - 03")):
@@ -85,7 +122,7 @@ class TestStreamChoices(unittest.TestCase):
             dict(url=master, behaviorHints=dict(notWebReady=True), title="Dubbed 720p")
         ]}).encode()
         payload = dict(SERIES, id="tt12345678")
-        with patch("stream_client.channel") as mp4, patch("stream_client.read_feed") as reader:
+        with patch("stream_client.channel", side_effect=video) as segment, patch("stream_client.read_feed") as reader:
             reader.side_effect = [
                 b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nvideo.m3u8\n",
                 b"#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\nvideo.ts\n#EXT-X-ENDLIST\n"
@@ -102,7 +139,16 @@ class TestStreamChoices(unittest.TestCase):
             self.assertFalse(failed["ok"])
             self.assertIn("HLS", failed["error"])
             self.assertNotRegex(json.dumps([row, failed]), "https|private|invalid")
-            mp4.assert_not_called()
+            segment.assert_called_once_with("segment", url=BASE + "video.ts")
+
+    def test_tiny_hls_segment_is_unavailable(self):
+        @contextmanager
+        def tiny(*args, **kwargs):
+            yield {"size": 72}, io.BytesIO(bytes(72))
+        playlist = b"#EXTM3U\n#EXTINF:10,\nvideo.ts\n#EXT-X-ENDLIST\n"
+        with patch("stream_client.channel", tiny), patch("stream_client.read_feed", return_value=playlist):
+            with self.assertRaises(Hold):
+                choices.check_playlist("tiny", BASE + "index.m3u8")
 
     def test_feed_ids_changed_or_removed(self):
         self.feed.return_value = b"""<rss><channel>

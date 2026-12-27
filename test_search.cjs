@@ -20,7 +20,7 @@ module.exports=async function search(browser,url){
       stream_anime:[
         {id:201,title:'Orbit North',year:2024,format:'MOVIE',poster},
         {id:202,title:'Orbit Blue',year:2023,format:'TV',aired:2,poster},
-        {id:203,title:'Orbit South',year:2025,format:'MOVIE',poster},
+        {id:203,adult:true,title:'Orbit South',year:2025,format:'MOVIE',poster},
       ],
       screen:[
         {id:'tt201',title:'Orbit North',year:2024,format:'MOVIE',poster},
@@ -49,6 +49,7 @@ module.exports=async function search(browser,url){
     }
     const local=async ids=>assert.deepEqual((await page.locator('#local .card').evaluateAll(els=>els.map(e=>e.dataset.id))).sort(),ids.sort())
     await page.goto(url+'/#search')
+    if(width<760)assert.equal(await page.locator("#find").evaluate(el=>getComputedStyle(el).borderTopWidth),"0px")
     await chip('anime').click()
     await page.fill('#find input','Orbit')
     await page.press('#find input','Enter')
@@ -64,6 +65,8 @@ module.exports=async function search(browser,url){
     await chip('series').click()
     await matches(['202','tt302'])
     await local(['s1','s2'])
+    assert.equal(await chip('adult').count(),0)
+    assert.equal(await page.getByText('18+',{exact:true}).count(),0)
     await chip('all').click()
     await matches(['201','202','203','tt301','tt302'])
     assert.equal(await page.locator('#local .stream-cards').count(),1)

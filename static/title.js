@@ -3,13 +3,21 @@
 // The information page is addressable independently of the player. Back restores
 // the selected episode without starting playback or performing a download.
 function openOverview(w){
+  if(serial(w.r)){
+    if(history.state?.fromSeries)history.back()
+    else location.replace('#title?'+w.params)
+    return
+  }
   history.pushState({player:location.hash},'','#title?'+w.params)
   window.onhashchange()
 }
 function leaveOverview(){
   if(history.state?.player)history.back()
   else if(watch?.r.localId)location.hash='library'
-  else if(watch)location.replace('#watch?'+watch.params)
+  else if(watch&&serial(watch.r)){
+    const p=watch.params
+    location.hash=p.get('from')?searchHash(p.get('from'),p.get('type')):'home'
+  }else if(watch)location.replace('#watch?'+watch.params)
 }
 window.addEventListener('keydown',event=>{
   if(page()==='title'&&event.key==='Escape'&&!modal.open&&!theater.open&&event.target.tagName!=='SELECT'){
@@ -21,7 +29,8 @@ function playFromTitle(w,n){
   if(watch!==w)return
   const p=new URLSearchParams(w.params)
   if(n){p.set('s',w.season);p.set('ep',n)}
-  history.pushState({playTitle:true},'','#watch?'+p)
+  history.replaceState(history.state,'','#title?'+p)
+  history.pushState({playTitle:true,fromSeries:true},'','#watch?'+p)
   window.onhashchange()
 }
 const titleArt=path=>/^\/title-art\/[a-f0-9]{32}$/.test(path)?path:''
@@ -86,15 +95,23 @@ function titleCredits(w,info){
 function titleEpisodes(w){
   const box=$('#title-list')
   if(!box)return
+  const query=$('#episode-search')?.value.toLowerCase().trim()
   const offset=Number($('#title-range')?.value||0)
-  box.innerHTML=w.episodes.slice(offset,offset+sliceSize).map(n=>{
+  const rows=query?w.episodes.filter(n=>String(n).includes(query)||episodeName(w,n).toLowerCase().includes(query)):w.episodes.slice(offset,offset+sliceSize)
+  box.innerHTML=rows.map(n=>{
     const local=w.local.find(e=>Number(/E(\d+)$/i.exec(e.episode)?.[1])===n)
-    const status=!local?'':historyFor(local).done?'Watched':resume(local)?'Resume':'In library'
+    const status=!local?'':historyFor(local).done?'Watched':resume(local)?'Resume':local.downloaded?'Downloaded':'In library'
+    const name=episodeName(w,n), info=name?w.guide[n]:{}
+    const path=local?'/frame/'+local.id+'?at=60':/^\/episode-art\/[a-f0-9]{32}$/.test(info.still)?info.still:''
+    const date=info.date?new Date(info.date+'T00:00:00').toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric'}):''
     const playLocal=w.r.localId&&local?`data-action="play" data-id="${esc(local.id)}"`:''
     return `<li><button ${playLocal} data-title-episode="${n}" ${n===w.ep?'aria-current="true"':''}>
-      <b>${String(n).padStart(2,'0')}</b><span>${esc(episodeName(w,n)||'Episode '+n)}${status?`<em>${status}</em>`:''}</span>
-      <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2L14 8 4 14Z"/></svg></button></li>`
-  }).join('')
+      <span class="episode-still"><b>${String(n).padStart(2,'0')}</b>${path?`<img loading="lazy" src="${esc(path)}" alt="">`:''}</span>
+      <span class="episode-text"><strong><b>${String(n).padStart(2,'0')}.</b> <span>${esc(name||'Episode '+n)}</span></strong>
+      ${info.overview?`<span class="summary">${esc(info.overview)}</span>`:''}
+      <em>${esc([status,date].filter(Boolean).join(' · '))}</em></span></button></li>`
+  }).join('')||'<li>No matching episodes</li>'
+  for(const img of box.querySelectorAll('img'))img.onerror=()=>img.remove()
 }
 function renderTitle(w){
   const {r,season,ep,episodes}=w, series=serial(r)
@@ -110,10 +127,10 @@ function renderTitle(w){
     const k=i*sliceSize,end=Math.min(count,k+sliceSize)
     return `<option value="${k}" ${episodes.slice(k,end).includes(ep)?'selected':''}>${episodes[k]} – ${episodes[end-1]}</option>`
   }).join('')}</select>`:''
-  main.innerHTML=`<article class="title-view">
+  main.innerHTML=`<article class="title-view ${series?'series-view':''}">
     <div class="title-hero">
       <div id="title-scenery">${hero}</div>
-      <button id="title-return"><span aria-hidden="true">←</span> ${local&&!history.state?.player?'Library':'Back to player'}</button>
+      <button id="title-return"><span aria-hidden="true">←</span> ${local?'Library':series?'Back':'Back to player'}</button>
       <div class="title-layout">
         ${art?`<div class="cover">${art}</div>`:''}
         <div class="title-story">
@@ -124,7 +141,7 @@ function renderTitle(w){
           <dl id="title-crew"></dl>
           <div class="title-actions">
             ${ep||!series?`<button class="primary" id="title-play"><span aria-hidden="true">▶</span> ${start}${series?' episode '+ep:''}</button>`:''}
-            ${count?'<a class="button" id="browse-episodes" href="#title-episodes">Episodes ↓</a>':''}
+            ${count?'<a class="button" id="browse-episodes" href="#title-episodes">Episodes</a>':''}
             ${local?button(state.saved[local.id]?'✓ In my list':'+ My list','save',local.id)+button('Follow season','prefill',local.id)+button(historyFor(local).done?'Mark unwatched':'Mark watched','mark',local.id):''}
           </div>
           ${r.nextAt&&r.nextEpisode?`<div class="title-air">Episode ${esc(r.nextEpisode)} airs ${esc(date(r.nextAt))}</div>`:''}
@@ -134,9 +151,15 @@ function renderTitle(w){
     <section id="title-cast" aria-live="polite"><p role="status">Loading cast…</p></section>
     ${series?`<section id="title-episodes" tabindex="-1">
       <div class="title-head"><h2>Episodes <span>${count||''}</span></h2>${seasonMenu}${ranges}</div>
-      ${count?'<ol id="title-list"></ol>':'<p>No episodes listed yet.</p>'}
+      ${count?'<input id="episode-search" type="search" aria-label="Search episodes" placeholder="Search episodes…"><ol id="title-list"></ol>':'<p>No episodes listed yet.</p>'}
     </section>`:''}
   </article>`
+  if(series&&typeof r.id==='string'){
+    api('episode_guide',{id:r.id,season}).then(guide=>{
+      if(watch===w&&season===w.season){w.guide=guide;titleEpisodes(w)}
+    }).catch(()=>{})
+  }
+  collectionActions(w,$('.title-actions'))
   $('#title-return').onclick=leaveOverview
   if($('#title-play'))$('#title-play').onclick=()=>playFromTitle(w,ep)
   if(count){
@@ -149,6 +172,7 @@ function renderTitle(w){
       const b=event.target.closest('[data-title-episode]')
       if(b&&!b.dataset.action)playFromTitle(w,Number(b.dataset.titleEpisode))
     }
+    $('#episode-search').oninput=()=>titleEpisodes(w)
     if(ranges)$('#title-range').onchange=()=>titleEpisodes(w)
     titleEpisodes(w)
   }

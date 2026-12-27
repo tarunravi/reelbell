@@ -1,7 +1,7 @@
 'use strict'
 
 function versionLabel(label=''){
-  return label.replace(/ · PT$/,' · Portuguese')
+  return label.replace(/ · ([A-Z]{2}(?:\/[A-Z]{2})?)$/,(_,codes)=>' · '+codes.split('/').map(code=>streamLanguages[code.toLowerCase()]||code).join(' / '))
 }
 
 function isEnglishTrack(row){
@@ -23,6 +23,7 @@ function playbackChoices(session,levels,measured){
     return choices
   }
   for(const row of preferred.alternatives?.()||[]){
+    if(row===preferred.source&&levels)continue
     const height=sourceHeight(row)
     if(row.entry.kind==='Stream' && row.language===preferred.source?.language && height && !choices.has(height))
       choices.set(height,{row})

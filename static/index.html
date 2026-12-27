@@ -23,12 +23,17 @@
 <script defer src="/manage.js"></script>
 <script defer src="/browse.js"></script>
 <script defer src="/watch.js"></script>
+<script defer src="/collection.js"></script>
 <script defer src="/title.js"></script>
+<script defer src="/books.js"></script>
 <script defer src="/app.js"></script>
 <script defer src="/vendor/hls.min.js"></script>
 <script defer src="/fragments.js"></script>
 <script defer src="/playback.js"></script>
 <script defer src="/player.js"></script>
+<link rel="stylesheet" href="/cinema.css">
+<link rel="stylesheet" href="/books.css">
+<script defer src="/cinema.js"></script>
 </head>
 <body>
 <header>
@@ -109,6 +114,7 @@
             <div><strong>Quality</strong><span id="quality-current"></span></div>
             <div id="quality-list"></div>
           </div>
+          <div id="player-sources" hidden></div>
           <strong>Playback speed</strong>
           <div class="speeds" role="group" aria-label="Playback speed">
             <button data-rate=".75">0.75×</button><button data-rate="1">1×</button><button data-rate="1.25">1.25×</button><button data-rate="1.5">1.5×</button><button data-rate="2">2×</button>

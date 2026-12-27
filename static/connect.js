@@ -15,8 +15,8 @@ function connections(){
   return `<section id="connections">
     <div class="cn-row"><h1>Connections</h1><button data-check>Refresh status</button></div>
     <ol>
-      <li><h2>Private server</h2><strong>${esc(location.origin)}</strong>
-        <p data-server role="status">Checking server and playback VPN…</p></li>
+      <li><h2>Cuehouse server</h2><strong>${esc(location.origin)}</strong>
+        <p>This address serves your library and relays online video through the playback VPN.</p><p data-server role="status">Checking server and playback VPN…</p></li>
       <li><h2>qBittorrent</h2>
         <div class="cn-row"><strong data-endpoint>Checking Web UI address…</strong>
           <button data-test disabled>Test connection</button></div>
@@ -31,7 +31,7 @@ function connections(){
         </details></li>
       <li><h2>Feeds and indexes</h2>
         <div class="cn-row"><p data-feeds>Checking download feeds…</p><a href="#sources">Manage feeds →</a></div>
-        <div class="cn-row"><p data-indexes>Checking stream indexes…</p><a href="#streaming">Manage indexes →</a></div>
+        <div class="cn-row"><p data-indexes>Checking stream indexes…</p><a href="#streaming">Manage indexes →</a></div><p>Each index can return multiple streams. Archive search and saved video feeds are checked separately.</p>
       </li>
       <li><h2>Roku <span>Optional</span></h2><div data-tv role="status">Checking pairing…</div></li>
     </ol>
@@ -64,7 +64,7 @@ async function initConnections(){
       const {endpoint,vpn,feeds,indexes}=await api('connection_status',{})
       if(vpn)report('server','Server connected · Playback VPN ready','ok')
       else report('server','Playback VPN unavailable. Check the VPN reader and its socket on the server.','issue')
-      report('endpoint',endpoint || (endpoint===null?'Invalid Web UI address':'Web UI address missing'))
+      report('endpoint',endpoint || (endpoint===null?'Invalid Web UI address':'No download client connected'))
       if(endpoint){
         const address=new URL(endpoint)
         port.value=address.port || (address.protocol==='https:'?443:80)
@@ -72,7 +72,8 @@ async function initConnections(){
       }
       test.disabled=!endpoint
       if(endpoint)report('result','Check the Web UI port and version without starting a transfer.')
-      else report('result','Set QBIT_URL on the server, then restart Cuehouse.','issue')
+      else if(!endpoint && endpoint!==null && location.port==='19672')report('result','Local preview · Downloads are intentionally disconnected. This page cannot test the live client.')
+      else report('result','Streaming works independently. To enable server downloads, configure QBIT_URL and restart Cuehouse.','issue')
       const errors=n=>n?' · '+n+' with errors':''
       report('feeds',`Download feeds · ${feeds.enabled} of ${feeds.total} enabled`+errors(feeds.errors),
         feeds.errors?'issue':feeds.enabled?'ok':'')

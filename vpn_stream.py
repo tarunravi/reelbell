@@ -165,7 +165,8 @@ def plain(value, limit=140):
 
 
 def anime_row(item):
-    if item.get("isAdult") is not False or type(item.get("id")) is not int:
+    adult = item.get("isAdult")
+    if type(adult) is not bool or type(item.get("id")) is not int:
         return None
     names = item.get("title") or {}
     titles = [names.get(key) for key in ("english", "romaji", "native")] + (item.get("synonyms") or [])
@@ -192,7 +193,7 @@ def anime_row(item):
         name = label(episode.get("site"))
         if name and name != "Private entry":
             counts[name] = counts.get(name, 0) + 1
-    return dict(id=item["id"], title=titles[0], aliases=titles[1:6], poster=poster,
+    return dict(id=item["id"], adult=adult, title=titles[0], aliases=titles[1:6], poster=poster,
                 year=item.get("seasonYear") or (item.get("startDate") or {}).get("year"),
                 season=item.get("season"), format=item.get("format"), status=status,
                 episodes=total, aired=aired, nextEpisode=next_episode, nextAt=upcoming.get("airingAt"),
@@ -212,13 +213,11 @@ ANIME_FIELDS = """
 
 def _anime_rows(query=None):
     if query is None:
-        document = """query { Page(perPage: 16) {
-          media(sort: TRENDING_DESC, type: ANIME, isAdult: false) {
-        """ + ANIME_FIELDS + " } } }"
+        document = "query { Page(perPage: 16) { media(type: ANIME, sort: TRENDING_DESC) {" + ANIME_FIELDS + " } } }"
         variables = {}
     else:
         document = """query ($q: String!) { Page(perPage: 10) {
-          media(search: $q, type: ANIME, isAdult: false) { streamingEpisodes { site }
+          media(search: $q, type: ANIME) { streamingEpisodes { site }
         """ + ANIME_FIELDS + " } } }"
         variables = {"q": query}
     body = json.dumps({"query": document, "variables": variables}).encode()
@@ -227,7 +226,8 @@ def _anime_rows(query=None):
         results = json.loads(response.read(512 * 1024))["data"]["Page"]["media"]
         require(isinstance(results, list))
     limit = 16 if query is None else 10
-    return [row for item in results[:limit] if isinstance(item, dict) and (row := anime_row(item))]
+    rows = [row for item in results[:limit] if isinstance(item, dict) and (row := anime_row(item))]
+    return rows
 
 
 def anime(query):
@@ -264,7 +264,7 @@ def _screen_matches(kind, query=None):
     rows = []
     terms = re.findall(r"\w+", (query or "").casefold())
     for item in matches[:24]:
-        if not isinstance(item, dict) or item.get("type") != kind or item.get("isAdult"):
+        if not isinstance(item, dict) or item.get("type") != kind:
             continue
         ident = item.get("id")
         title = plain(item.get("name"))
@@ -277,11 +277,10 @@ def _screen_matches(kind, query=None):
             continue
         genres = item.get("genres")
         genres = [plain(g, 40) for g in genres[:8]] if isinstance(genres, list) else []
-        if "Adult" in genres:
-            continue
+        adult = bool(item.get("isAdult") or item.get("adult") or any(g.casefold() == "adult" for g in genres))
         rating = str(item.get("imdbRating", ""))
         score = round(float(rating) * 10) if re.fullmatch(r"(?:[0-9](?:\.[0-9])?|10(?:\.0)?)", rating) else None
-        rows.append(dict(id=ident, title=title, aliases=[], poster="/screen-cover/" + key(ident),
+        rows.append(dict(id=ident, title=title, adult=adult, aliases=[], poster="/screen-cover/" + key(ident),
                          format=kind.upper(), year=year, status=None, season=None, score=score,
                          episodes=None, aired=None, nextEpisode=None, nextAt=None, providers=[],
                          genres=genres, synopsis=plain(item.get("description"), 540)))
@@ -405,7 +404,7 @@ def title_art(address):
 
 
 TITLE_QUERY = """query Title($id: Int!) {
-  Media(id: $id, type: ANIME, isAdult: false) {
+  Media(id: $id, type: ANIME) {
     id isAdult description(asHtml: false) duration countryOfOrigin bannerImage
     studios(isMain: true) { nodes { name } }
     staff(sort: [RELEVANCE], perPage: 12) { edges { role node { name { full } } } }
@@ -417,11 +416,12 @@ TITLE_QUERY = """query Title($id: Int!) {
 
 
 def _anime_info(ident):
-    body = json.dumps({"query": TITLE_QUERY, "variables": {"id": ident}}).encode()
+    document = TITLE_QUERY
+    body = json.dumps({"query": document, "variables": {"id": ident}}).encode()
     with request("https://graphql.anilist.co/", body=body) as response:
         row = json.loads(_metadata_bytes(response, 512 * 1024))["data"]["Media"]
     require(isinstance(row, dict) and type(row.get("id")) is int and row["id"] == ident
-            and row.get("isAdult") is False)
+            and type(row.get("isAdult")) is bool)
     cast, directors, studios = [], [], []
     for edge in _list(_field(row, "characters", "edges"))[:12]:
         role = _name(_field(edge, "node", "name", "full"))
@@ -469,8 +469,7 @@ def _screen_info(ident, kind):
     require(kind in ("series", "movie") and isinstance(ident, str) and SCREEN_ID.fullmatch(ident))
     with request(f"https://v3-cinemeta.strem.io/meta/{kind}/{ident}.json") as response:
         row = json.loads(_metadata_bytes(response, 8 * 1024 * 1024))["meta"]
-    require(isinstance(row, dict) and row.get("id") == ident and row.get("type") == kind and
-            not row.get("isAdult") and "Adult" not in _list(row.get("genres")))
+    require(isinstance(row, dict) and row.get("id") == ident and row.get("type") == kind)
     cast, credit = [], "Cinemeta"
     if kind == "series":
         try:
@@ -484,6 +483,7 @@ def _screen_info(ident, kind):
                 if (name := _name(value))]
     directors = [name for value in _list(row.get("director"))[:5] if (name := _name(value))]
     return dict(cast=cast, castCredit=credit, directors=directors, studios=[],
+                tmdb=int(row["moviedb_id"]) if re.fullmatch(r"[1-9][0-9]{0,9}", str(row.get("moviedb_id"))) else None,
                 backdrop=f"https://images.metahub.space/background/medium/{ident}/img",
                 synopsis=_name(row.get("description"), 1800), runtime=_name(row.get("runtime"), 40),
                 country=_name(row.get("country")), rating=_name(row.get("certification"), 20))

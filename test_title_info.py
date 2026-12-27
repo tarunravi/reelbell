@@ -44,6 +44,18 @@ class TitleInfo(unittest.TestCase):
         self.directory.screen_catalog.searches["night"] = (0, [dict(id=IMDB, format="SERIES")])
         self.directory.anime_catalog.rankings["anime"] = (0, [dict(id=12, format="TV")])
 
+    def test_partial_search_and_details_include_adult_titles(self):
+        row = dict(id=81, title=dict(english="Nightfall"), isAdult=True, format="ONA",
+                   status="FINISHED", episodes=8, coverImage=dict(large=vpn_stream.COVER_BASE + "night.png"))
+        results = dict(data=dict(Page=dict(media=[row])))
+        self.outbound.side_effect = [fixture(results), fixture(dict(data=dict(Media=row))), fixture(results)]
+        hit, = self.directory.anime("nIGhtfall")
+        self.assertEqual((hit["poster"], hit["aired"]), ("/anime-cover/night.png", 8))
+        self.assertTrue(hit["adult"])
+        self.directory.title_info({"id": 81})
+        self.assertNotIn("isAdult:", json.loads(self.outbound.call_args.kwargs["body"])["query"])
+        self.assertEqual(vpn_stream.anime("Night"), [hit])
+
     def test_anime_portraits_and_cache(self):
         actor = dict(name=dict(full="Mika"), image=dict(medium=PORTRAIT))
         edge = dict(node=dict(name=dict(full="Nori")), voiceActors=[actor])
@@ -120,7 +132,7 @@ class TitleInfo(unittest.TestCase):
             with self.assertRaises(Hold):
                 vpn_stream.title_art(address)
         self.outbound.assert_not_called()
-        for row in (dict(id=13, isAdult=False), dict(id=12, isAdult=True)):
+        for row in (dict(id=13, isAdult=False), dict(id=12, isAdult="invalid")):
             self.outbound.return_value = fixture(dict(data=dict(Media=row)))
             with self.assertRaises(Hold):
                 self.directory.title_info({"id": 12})

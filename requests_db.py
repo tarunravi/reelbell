@@ -57,7 +57,7 @@ def matches(request, meta):
 
 def public_request(record):
     return {k: record[k] for k in ("id", "title", "year", "season", "episode", "animeId", "seriesYear", "quality", "kind",
-                                   "state", "message", "updated", "release", "parent", "nextCheck")
+                                   "state", "message", "updated", "release", "parent", "nextCheck", "attempts", "bulk")
             if k in record}
 
 
@@ -141,6 +141,8 @@ class Requests:
                 if "animeId" in params or "seriesYear" in params:
                     identity += (params.get("animeId"), params.get("seriesYear"))
             ident = key(identity)
+            if kind == "episode" and body.get("bulk") is True:
+                params["bulk"] = True
         if ranked:
             params["ranked"] = ranked
         with self.guard:
@@ -171,6 +173,8 @@ class Requests:
                 self.store.put("jobs", digest, dict(job, state="Transferring"))
                 return self.save(r, "transferring", "Rechecking the downloaded file. No new transfer.")
             require(not existing, "Transfer already recorded. Review the client before taking action.")
+            if not r.get("selected"):
+                r.pop("ranked", None)
             response = self.save(r, "checking", "Checking again.")
             self.signal.set()
             return response
@@ -186,6 +190,8 @@ class Requests:
                     "Ready": ("ready", "Verified and available in your library."),
                     "Transferring": ("transferring", "Sent to qBittorrent. Playback follows file verification.")
                 }.get(job["state"], ("review", job["state"]))
+                if job["state"] == "Held · media verification failed" and job.get("verificationError"):
+                    message += ". " + job["verificationError"] + " Retry checks the same file."
                 if r["state"] != state or r["message"] != message:
                     self.save(r, state, message)
 
@@ -217,6 +223,21 @@ class Requests:
         return self.save(r, "waiting", f"Monitoring from season {r['season']}. "
                          f"{len(pairs)} matching episodes found, {added} new requests this check.", 900)
 
+    def options(self, r, candidates):
+        seen = set()
+        for batch in range(2):
+            if batch:
+                if r["kind"] != "episode" or r.get("parent") or not r.get("animeId"):
+                    return
+                candidates = self.app.find_episode(r, alternatives=True)
+            for option in candidates:
+                route = option.get("route")
+                if route and route not in seen:
+                    seen.add(route)
+                    yield option
+                    if len(seen) >= 12:
+                        return
+
     def process(self, ident):
         with self.guard:
             r = self.rows().get(ident)
@@ -229,6 +250,9 @@ class Requests:
                     if self.rows()[ident]["state"] == "checking":
                         self.save(r, "ready", "Already in your library.")
                 return
+            if r.get("parent") or r.get("bulk"):
+                active = [j for j in self.store.all("jobs").values() if j["state"] == "Transferring"]
+                require(len(active) < 3, "Series transfer limit reached. Wait for a transfer to finish.")
             if r.get("ranked"):
                 candidates = r["ranked"]
             elif selected:
@@ -263,22 +287,30 @@ class Requests:
             candidate = candidates[0]
             require(candidate["route"], candidate.get("reason") or "No usable metadata. Choose a different release.")
             r["release"] = candidate["title"]
-            if r.get("parent"):
-                active = [j for j in self.store.all("jobs").values() if j["state"] == "Transferring"]
-                require(len(active) < 3, "Series transfer limit reached. Wait for a transfer to finish.")
-            # Before any submission, inspect up to three exact matches for a usable
-            # manifest. A selected release is never substituted. Stop after any write.
+            # Retry metadata only. Never substitute a manual selection or retry a client write.
             first_error = None
-            for option in candidates[:3]:
-                if not option["route"]:
-                    continue
+            r["attempts"] = []
+            for option in self.options(r, candidates):
+                with self.guard:
+                    if self.rows()[ident]["state"] != "checking":
+                        return
+                    r["release"] = option["title"]
+                    self.save(r, "checking", f"Checking {option.get('source', 'release')} · attempt {len(r['attempts'])+1}")
                 try:
                     ticket = self.app.preflight(option)["ticket"]
                     r["release"] = option["title"]
                     break
                 except Hold as err:
                     first_error = first_error or err
+                    r["attempts"].append(dict(source=option.get("source", ""), title=option["title"], reason=str(err)))
             else:
+                if not selected and r.get("attempts") and any(
+                        "metadata from peers" in a["reason"] for a in r["attempts"]):
+                    with self.guard:
+                        if self.rows()[ident]["state"] == "checking":
+                            r.pop("ranked", None)
+                            self.save(r, "waiting", "No usable metadata from peers. Retrying in 15 minutes.", 900)
+                    return
                 raise first_error or Hold("No eligible releases. Choose a different file.")
             with self.guard:
                 if self.rows()[ident]["state"] != "checking":

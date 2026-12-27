@@ -3,5 +3,7 @@ __pycache__/
 state/
 .env*
 *.sqlite*
-/sites.json
-/watch.json
+**/indexes.json
+**/book-catalogs.json
+**/sites.json
+**/watch.json

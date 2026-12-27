@@ -254,6 +254,38 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.calls, [])
         self.assertFalse(self.app.store.all("jobs"))
 
+    def test_saved_catalog_is_separate_from_jobs(self):
+        movie = dict(id="tt123", title="Rain & Snow?", saved=True, movie=True, poster="https://invalid.test/")
+        self.assertEqual(self.request("/api/collect", movie)["poster"], "")
+        self.assertEqual(self.request("/api/home")["collection"]["tt123"]["title"], movie["title"])
+        self.request("/api/collect", dict(movie, saved=False))
+        self.assertEqual(self.request("/api/home")["collection"], {})
+        self.assertFalse(self.jobs)
+
+    def test_season_batch(self):
+        args = dict(title="Polar Day", season=1, episodes=[1, 3, 3])
+        self.request("/api/batch", dict(args, episodes=[3, -1]), status=409)
+        self.assertFalse(self.app.requests.list())
+        for _ in range(2):
+            self.assertEqual(self.request("/api/batch", args)["count"], 2)
+        rows = self.app.requests.list()
+        self.assertEqual(sorted(r["episode"] for r in rows), [1, 3])
+        for row in rows:
+            self.app.requests.process(row["id"])
+        self.assertEqual({r["state"] for r in self.app.requests.list()}, {"ready", "transferring"})
+        self.assertEqual(len(self.jobs), 1)
+        self.assertEqual(self.request("/api/queue")["rows"][0]["request"],
+                         next(r["id"] for r in rows if r["episode"] == 3))
+
+    def test_phone_playlist(self):
+        prefix = "/phone/" + self.movie + "/"
+        playlist = self.request(prefix + "index.m3u8?audio=0").decode()
+        self.assertIn("0.ts?audio=0", playlist)
+        self.assertNotIn("/tv/", playlist)
+        self.assertEqual(self.request(prefix + "0.ts?audio=0")[0], 0x47)
+        self.request(prefix + "0.ts?audio=999", status=409)
+        self.request(prefix + "99.ts", status=409)
+
     def test_media(self):
         self.assertTrue(self.request("/healthz")["ok"])
         data = self.clip.read_bytes()
@@ -557,6 +589,7 @@ class Tests(unittest.TestCase):
         self.jobs[0]["progress"] = 1
         self.app.verify_one(self.digest, job, self.jobs)
         self.assertTrue(job["state"].startswith("Held"))
+        self.assertIn("decoded", job["verificationError"])
         self.app.scan()
         self.assertEqual(len(self.app.library), 2)
 

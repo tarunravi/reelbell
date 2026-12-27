@@ -4,4 +4,8 @@
 !core/__init__.py
 !static/
 !static/**
+static/**/indexes.json
+static/**/sites.json
+static/**/watch.json
+static/**/book-catalogs.json
 test*.py

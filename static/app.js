@@ -77,9 +77,11 @@ function unique(rows){
 function library(){
   let rows=items.filter(e=>filter==='All'||e.kind===filter||(filter==='My list'&&state.saved[e.id])||(filter==='Watched'&&historyFor(e).done))
   if(sort==='Title') rows.sort((a,b)=>(a.title+a.episode).localeCompare(b.title+b.episode,undefined,{numeric:true}))
-  return `<section class="collection"><h1>Library <span>${rows.length}</span></h1><div class="actions">${['All','Movie','Series','My list','Watched'].map(f=>button(f==='Movie'?'Movies':f,'filter',f,filter===f?'active':'')).join('')}
-    ${button(sort==='Recent'?'Recently added ↓':'Title A–Z','sort')}${button('Rescan','scan')}</div>
-    ${rows.length?grid(rows):empty('No videos here yet.')}</section>`
+  const saved=savedShelf()
+  const count=rows.length+savedTitles().length
+  return `<section class="collection"><h1>Library <span>${count}</span></h1><div class="actions">${['All','Movie','Series','My list','Watched'].map(f=>button(f==='Movie'?'Movies':f,'filter',f,filter===f?'active':'')).join('')}
+    ${button(sort==='Recent'?'Recently added ↓':'Title A–Z','sort')}${button('Rescan','scan')}<a class="button" href="#books">Audiobooks →</a></div>
+    ${saved}${saved&&rows.length?'<h2>On this server</h2>':''}${rows.length?grid(rows):saved?'':empty('No videos here yet.')}</section>`
 }
 function detail(e){
   const series=e.kind==='Series'
@@ -108,15 +110,31 @@ function requestResult(r){
 let polling=false
 async function pollReceipts(){
   if(document.hidden || polling)return
-  const receipts=document.querySelectorAll('[data-request-id][data-state="checking"]')
+  const receipts=document.querySelectorAll('[data-request-id][data-state="checking"],.result[data-state="transferring"]')
   if(!receipts.length)return
   polling=true
   try{
     const snapshot=await api('requests')
+    const transfers=snapshot.some(r=>r.state==='transferring')?await api('queue').catch(()=>null):null
     for(const node of receipts){
       if(!node.isConnected)continue
       const r=snapshot.find(r=>r.id===node.dataset.requestId)
       if(!r)continue
+      if(r.state==='ready'&&node.closest('#ranking')&&watch?.session&&!watch.session.current){
+        const session=watch.session
+        const catalog=await api('home')
+        if(isActive(session)&&!session.current){
+          if(!catalog.library.some(e=>normalized(e.title)===normalized(r.title)&&
+             (!r.episode||e.episode===episodeCode(r.season,r.episode))))continue
+          items=catalog.library
+          state=catalog
+          displaySeason(watch.season,watch.ep)
+          continue
+        }
+      }
+      const job=transfers?.rows.find(j=>j.request===r.id)
+      if(job&&r.state==="transferring")r.message=job.progress===1?'Downloaded · verifying video and audio…':
+        Math.floor(job.progress*100)+'% · '+bytes(job.speed)+'/s · '+(job.state==='stalledDL'?'Waiting for peers':job.state)
       storeRequest(r)
       node.outerHTML=node.matches('.request-row')?requestLine(r):requestResult(r)
     }
@@ -161,7 +179,7 @@ function releases(rows){
 }
 function discover(){
   const followed=Object.entries(state.follows)
-  return `<section class="discover"><h1>Discover</h1>${categoryTabs()}</section>${rankings()}<section><h2>From your feeds</h2>
+  return `<section class="discover"><div class="heading"><h1>Discover</h1><a class="accent" href="#books">Audiobooks →</a></div>${categoryTabs()}</section>${rankings()}<section><h2>From your feeds</h2>
     <div class="actions"><a href="#search" class="button primary">Search and request</a>${button('Request by title','by-title')}</div>
     <details class="panel" id="follows" ${followed.length?'open':''}><summary>Follow a season · ${followed.length}</summary>
       <p>Highlight new episodes here without downloading them.</p>
@@ -211,6 +229,7 @@ function sourceForm(source){
       ${source?'<p class="hint">Enter the new URL and any required key. This replaces the previous settings and enables the feed.</p>':''}
       <button class="primary">${source?'Replace and enable':'Add source'}</button>
     </form></div>`)
+  if(source)modal.querySelector('select[name=kind]').value=source.kind
 }
 const settingsTabs={settings:'Overview',connections:'Connections',queue:'Queue',sources:'Sources',streaming:'Online video'}
 function settingsNav(){
@@ -223,9 +242,9 @@ function settings(){
     ['connections','Connections','Check the server, test qBittorrent or pair a TV','Device setup'],
     ['queue','Queue','Requests, progress and transfers',state.requests.length+' requests'],
     ['sources','Sources','Feeds and connection health',state.sources.filter(s=>s.enabled).length+' active'],
-    ['streaming','Online video','Stream links and source checks',(state.streams?.sources?.length||0)+' feeds']
+    ['streaming','Online video','Stream languages, links and source checks',(state.streams?.sources?.length||0)+' feeds']
   ]
-  return `<section class="settings-cards">${cards.map(([key,title,body,info])=>`<a href="#${key}">${settingsIcon(key)}<small>${esc(info)}</small><h2>${title}</h2><p>${body}</p></a>`).join('')}</section>`
+  return `<section class="settings-cards">${cards.map(([key,title,body,info])=>`<a href="#${key}">${settingsIcon(key)}<small>${esc(info)}</small><h2>${title}</h2><p>${body}</p></a>`).join('')}${preferences()}</section>`
 }
 function titleForm(){
   const query=$('#find input')?.value.trim()||''
@@ -270,13 +289,15 @@ async function refresh(){
     if(selected)a.setAttribute('aria-current','page')
     else a.removeAttribute('aria-current')
   })
+  $('#books audio')?.dispose?.();$('#books audio')?.pause()
   leaveWatch()
   const opening=()=>'<section id="opening" role="status">Finding title…</section>'
-  const screens={library,connections,streaming,discover,queue,sources,search,settings,watch:opening,title:opening}
+  const screens={books,library,connections,streaming,discover,queue,sources,search,settings,watch:opening,title:opening}
   main.innerHTML=(Object.hasOwn(settingsTabs,page())?settingsNav():'')+(Object.hasOwn(screens,page())?screens[page()]():home())
   document.body.dataset.page=page()
   const currentTab=$('.settings-nav [aria-current]')
   if(currentTab)currentTab.parentElement.scrollLeft=currentTab.offsetLeft-currentTab.parentElement.offsetLeft-12
+  if(page()==='books')initBooks().catch(fail)
   if(page()==='connections')Promise.resolve(initConnections()).catch(fail)
   if(['watch','title'].includes(page()))startWatch(current).catch(fail)
   if(['home','discover'].includes(page()))startRankings()
@@ -389,7 +410,7 @@ document.onclick=async ev=>{
         if(page()==='search')local();else await refresh()
         break
       }
-      case 'watch-local': modal.close();location.hash='watch?library='+encodeURIComponent(id);break
+      case 'watch-local': modal.close();location.hash='title?library='+encodeURIComponent(id);break
       case 'prefill': {
         modal.close()
         history.replaceState(null,'','#discover');await refresh()

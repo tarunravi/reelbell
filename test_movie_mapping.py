@@ -106,7 +106,7 @@ class FilmLookups(unittest.TestCase):
             self.metadata.return_value = result
             self.assertEqual(self.sources.index_items(MOVIE), [])
             self.metadata.assert_called_once()
-        for fields in (dict(type="series"), dict(moviedb_id=25), dict(id="tt7123456"), dict(isAdult=True)):
+        for fields in (dict(type="series"), dict(moviedb_id=25), dict(id="tt7123456"), dict(genres="invalid")):
             episode_guide._cache.clear()
             self.metadata.side_effect = [linked(IMDB), payload(meta=dict(META, **fields))]
             self.assertEqual(self.sources.index_items(MOVIE), [])

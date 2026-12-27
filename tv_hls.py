@@ -6,6 +6,8 @@ import os
 import re
 import secrets
 import tempfile
+import threading
+from concurrent.futures import Future
 from urllib.parse import parse_qs
 
 import media
@@ -42,6 +44,8 @@ class Playback:
         if self.count > 1 and self.duration - (self.count - 1) * SECONDS < .25:
             self.count -= 1
         self.cache = OrderedDict()
+        self.lock = threading.Lock()
+        self.pending = {}
 
     def length(self, number):
         return self.duration - number * SECONDS if number == self.count - 1 else SECONDS
@@ -58,15 +62,32 @@ class Playback:
         require(0 <= number < self.count)
         with media.opened(entry) as f:
             require(media.fingerprint(os.fstat(f.fileno())) == self.fingerprint)
-            if number not in self.cache:
-                require(media.SLOTS.acquire(timeout=1), "Player busy")
+            with self.lock:
+                if number in self.cache:
+                    self.cache.move_to_end(number)
+                    return self.cache[number]
+                owner = number not in self.pending
+                result = self.pending.setdefault(number, Future())
+            if not owner:
+                return result.result()
+            try:
+                require(media.SLOTS.acquire(timeout=20), "Player busy")
                 try:
-                    self.cache[number] = self.encode(entry, f, number)
+                    data = self.encode(entry, f, number)
                 finally:
                     media.SLOTS.release()
-                if len(self.cache) > 3:
-                    self.cache.popitem(last=False)
-            return self.cache[number]
+                with self.lock:
+                    self.cache[number] = data
+                    if len(self.cache) > 3:
+                        self.cache.popitem(last=False)
+                result.set_result(data)
+                return data
+            except Exception as error:
+                result.set_exception(error)
+                raise
+            finally:
+                with self.lock:
+                    self.pending.pop(number, None)
 
     def encode(self, entry, f, number):
         offset = number * SECONDS
@@ -108,3 +129,19 @@ class Playback:
             data = media.run(f, cmd, 40)
             require(data.startswith(b"G") and len(data) < LIMIT)
             return data
+
+class PhoneSessions:
+    """Share only identical file fingerprints and track selections on this server."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.players = OrderedDict()
+
+    def get(self, entry, info, query):
+        candidate = Playback(entry, info, query)
+        key = (candidate.ident, tuple(candidate.fingerprint), *candidate.selection[2:])
+        with self.lock:
+            player = self.players.pop(key, candidate)
+            self.players[key] = player
+            if len(self.players) > 3:
+                self.players.popitem(last=False)
+            return player

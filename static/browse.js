@@ -25,8 +25,8 @@ function artwork(r){
 }
 function coverCard(r){
   const {local}=optionsFor(r)
-  const flag=local.length?(serial(r)?local.length+' in library':'Play now'):r.status==='RELEASING'?'On air':''
-  return `<button class="card match-card" data-show="${esc(r.id)}">
+  const flag=local.length?(serial(r)?local.length+' in library':'Play now'):r.status==='RELEASING'?'On air':r.feedCount?r.feedCount+(r.feedCount===1?' feed':' feeds'):''
+  return `<button class="card match-card${artwork(r)?'':' no-art'}" data-show="${esc(r.id)}">
     <span class="poster"><b>${esc(r.title)}</b>${artwork(r)}${flag?`<i>${esc(flag)}</i>`:''}</span>
     <strong>${esc(r.title)}</strong><span class="soft">${esc(showInfo(r))}</span>
   </button>`

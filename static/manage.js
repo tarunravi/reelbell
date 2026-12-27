@@ -49,6 +49,7 @@ function requestLine(r){
       <h3>${esc(r.title)}</h3>
       ${spec?`<p>${esc(spec)}</p>`:''}
       <p class="reason ${tone}">${esc(r.message)}</p>
+      ${r.attempts?.length?`<details><summary>${r.attempts.length} skipped releases</summary>${r.attempts.map(a=>`<p>${esc(a.source)} · ${esc(a.title)}<br>${esc(a.reason)}</p>`).join('')}</details>`:''}
       ${r.nextCheck?`<p>Next check ${esc(queueTime(r.nextCheck))}</p>`:''}
       ${r.release&&r.release!==r.title?`<details><summary>Selected release</summary><p>${esc(r.release)}</p></details>`:''}
       ${canChange?`<div class="actions">${button('Retry','retry-request',r.id)}${button('Cancel request','cancel-request',r.id,'plain')}</div>`:''}
@@ -88,7 +89,9 @@ function queueTransfer(j){
   const icon=failed?'alert':complete?'check':waiting?'clock':'download'
   const labels={stalledDL:'Waiting for peers',stoppedDL:'Stopped',queuedDL:'Queued',downloading:'Downloading',
     metaDL:'Getting metadata',uploading:'Seeding',checkingDL:'Checking files',stalledUP:'Seeding',stoppedUP:'Stopped'}
-  const status=Object.hasOwn(labels,j.state)?labels[j.state]:j.state
+  const request=state.requests.find(r=>r.id===j.request)
+  const status=complete&&request?.state==='transferring'?'Verifying file':
+    Object.hasOwn(labels,j.state)?labels[j.state]:j.state
   const speed=j.speed>0?bytes(j.speed)+'/s':''
   const percent=complete?'100%':Math.floor(progress*100)+'%'
   return `<article class="queue-transfer" data-phase="${icon}">

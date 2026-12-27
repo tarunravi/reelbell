@@ -28,6 +28,20 @@ class StreamTests(unittest.TestCase):
         self.read = Mock(return_value=rss(("North", '<enclosure url="/north.mp4"/>')))
         self.streams = Streams(self.store, self.read)
 
+    def test_archive_episodes(self):
+        source = dict(kind="archive", name="Archive", url="https://archive.org/details/orbit")
+        data = dict(metadata=dict(title="Orbit", language="eng"), dir="/1/items/orbit",
+                    d1="ia123.us.archive.org", files=[dict(name="Season 9 Episode 01.mp4", height="1080"),
+                                                      dict(name="../S09E02.mp4", height="720")])
+        self.read.return_value = json.dumps(data).encode()
+        row = self.streams.add(source)
+        item, = self.streams.items()
+        self.assertEqual(item["title"], "Orbit S09E01 English Dub 1080p")
+        self.assertTrue(self.streams.resolve(item["id"]).endswith("Season%209%20Episode%2001.mp4"))
+        self.read.return_value = json.dumps(dict(data, d1="other.invalid")).encode()
+        with self.assertRaises(Hold):
+            self.streams.refresh(row["id"])
+
     def test_direct_lifecycle(self):
         video = dict(name="North", kind="video", url=LINK)
         row = self.streams.add(video)
@@ -46,6 +60,17 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(self.streams.items(), [])
         with self.assertRaises(Hold):
             self.streams.resolve(item["id"])
+
+    def test_direct_hls_stays_on_server(self):
+        url = BASE + "/playlist.m3u8?signature=private"
+        self.streams.add(dict(name="North English Sub", kind="hls", url=url))
+        item, = self.streams.items()
+        self.assertTrue(item["hls"])
+        self.assertNotIn("private", str(item))
+        self.assertEqual(self.streams.resolve(item["id"]), url)
+        for invalid in ["http://example.org/watch.m3u8", BASE + "/player", BASE + "/movie.mp4"]:
+            with self.assertRaises(Hold):
+                self.streams.add(dict(name="Other", kind="hls", url=invalid))
 
     def test_rss(self):
         self.read.return_value = rss(

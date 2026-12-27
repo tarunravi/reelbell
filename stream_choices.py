@@ -12,10 +12,11 @@ from picks import rank_releases, SEASON
 from requests_db import integer
 from services import Hold, require
 import stream_client
+import stream_languages
 
 SAMPLE = 4096
 LIMIT = 12
-TIMEOUT = 8
+TIMEOUT = 16
 SUB = re.compile(r"\b(?:multi ?sub|sub(?:title)?s?|subbed|subtitled)\b")
 DUB = re.compile(r"\b(?:dub(?:bed)?|dubs)\b")
 VOICE = r"(?:(?:en|english|eng|japanese|jpn)[ ._-]+)?(?:multi[ ._-]?sub|sub(?:title)?s?|subbed|subtitled|dub(?:bed)?|dubs)"
@@ -36,8 +37,11 @@ def _language(title, source):
 def _matches(items, body):
     """Apply the same exact title, season and pack exclusions used for downloads."""
     require(isinstance(body, dict) and not body.keys() - {
-        "title", "aliases", "year", "season", "episode", "refresh", "id"
+        "title", "aliases", "year", "season", "episode", "refresh", "id", "index"
     } and type(body.get("refresh", False)) is bool, "Check the stream selection.")
+    if "index" in body:
+        require(isinstance(body["index"], str) and re.fullmatch(r"archive|feeds|[a-f0-9]{32}", body["index"]),
+                "Invalid stream index.")
     if "id" in body:
         ident = body["id"]
         require(type(ident) in (int, str) and re.fullmatch(r"(?:tt[0-9]{7,10}|[1-9][0-9]{0,9})", str(ident)),
@@ -116,7 +120,7 @@ def _probe(streams, ident):
         try:
             check_playlist(ident, address)
         except (OSError, ValueError, TypeError, Hold):
-            return dict(_status("This HLS playlist did not load. Try another source."), hls=True)
+            return dict(_status("HLS playlist or first video segment unavailable. Try another source."), hls=True)
         return dict(_status(ms=max(1, round((time.monotonic() - started) * 1000))), hls=True)
     try:
         # The reader requires HTTP 206, video/mp4 and an exact Content-Range before sending data.
@@ -160,15 +164,31 @@ class StreamChoices:
                 del self.cache[next(iter(self.cache))]
         return result
 
-    def _candidates(self, body):
-        matches = _matches(self.streams.items(), body)
+    def _candidates(self, body, prefs):
+        matches = _matches(self.streams.items() if body.get("index", "feeds") == "feeds" else [], body)
+        if body.get("index") == "archive":
+            require("id" in body and prefs, "Select a catalog title.")
+            saved = {item["url"] for row in self.streams.store.all("streams").values()
+                     for item in row["items"].values()}
+            rows, message = self.streams.archive.find(body, prefs, saved)
+            return rows, rows, message
+        if prefs:
+            filtered = []
+            for row in matches:
+                result = stream_languages.select(row["title"] + " / " + row["source"], (), prefs)
+                if result:
+                    filtered.append(dict(row, language=result[0]))
+            matches = filtered
         # Index lookups take only validated catalog selectors. Their URLs never enter the response.
         warning = ""
         indexed = []
         lookup = getattr(self.streams, "index_items", None)
-        if "id" in body and lookup:
+        if "id" in body and lookup and body.get("index") != "feeds":
             try:
-                indexed = lookup(body)
+                notes = []
+                indexed = lookup(body, prefs, notes) if prefs else lookup(body)
+                if not indexed:
+                    warning = " • ".join(notes)
             except (Hold, OSError):
                 warning = "Stream indexes didn’t respond. Try again shortly."
             seen = {item["id"] for item in matches}
@@ -204,20 +224,24 @@ class StreamChoices:
                                   else _status("Still waiting for this source. Retry shortly."))
         return results
 
-    def find(self, body):
-        matches, indexed, warning = self._candidates(body)
+    def find(self, body, prefs=None):
+        matches, indexed, warning = self._candidates(body, prefs)
         if not matches:
-            return dict(rows=[], message=warning or "No matching video in your configured sources.")
+            return dict(rows=[], message=warning or ("No verified match for your stream languages. Check Settings → Online video." if prefs else "No matching video in your configured sources."))
         selected = matches[:LIMIT]
         results = self._check(selected, body.get("refresh", False))
         # Signed URL rotation invalidates the old ID. A refresh can also retitle a retained ID.
         current = {item["id"]: item["title"] for item in self.streams.items()}
-        if indexed:
+        if body.get("index") == "archive":
+            current.update((r["id"], r["title"]) for r in indexed if self.streams.archive.resolve(r["id"]))
+        elif indexed:
             snapshot = getattr(self.streams, "current_index_items", None)
             current.update((item["id"], item["title"]) for item in (snapshot() if snapshot else indexed))
         rows = [dict(row, **results[row["id"]]) for row in selected
                 if current.get(row["id"]) == row["title"]]
         rows = core.order_sources(rows)
+        if body.get("index") == "archive":
+            rows.sort(key=lambda row: (row["ok"], int(row["quality"][:-1])), reverse=True)
         message = ""
         if not rows:
             message = "The stream list changed. Check again."

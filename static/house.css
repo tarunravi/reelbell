@@ -190,3 +190,11 @@ dialog .banner+.inside{padding-top:0}
   dialog:not(#theater){max-height:calc(94dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom));max-width:calc(100vw - env(safe-area-inset-left) - env(safe-area-inset-right) - 18px)}
 }
 @media(prefers-reduced-motion:reduce){.opening img,.chart-wait i{animation:none}}
+.chart-header{padding-bottom:0}
+.chart-header .heading{margin-bottom:6px;flex-wrap:wrap;gap:12px}
+.chart-header h2{font:800 clamp(28px,3vw,44px)/1 var(--display);letter-spacing:-.04em}
+.chart-header p{font-size:13px;margin:8px 0}
+.chart-period{display:flex;gap:3px;padding:4px;border-radius:30px;background:#1a1e28}
+.chart-period button{border:0;border-radius:24px;background:transparent;min-height:40px;padding:0 16px;font-size:14px}
+#home-charts .chart section{padding-top:18px}
+#home-charts .place>span{font-size:clamp(52px,6vw,112px);font-variant-numeric:tabular-nums;letter-spacing:-.07em}

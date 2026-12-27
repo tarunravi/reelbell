@@ -4,7 +4,7 @@ import re
 from manifest import words
 import core
 from requests_db import QUALITY, integer
-from services import label, require
+from services import Hold, label, require
 
 
 YEAR = re.compile(r"^(19\d\d|20\d\d)\b")
@@ -101,8 +101,8 @@ def rank_releases(rows, title, *, aliases=(), season=None, episode=None, absolut
     return _rank(rows, *_selector(title, aliases, season, episode, absolute, year))
 
 
-def find_releases(find, title, *, aliases=(), season=None, episode=None, absolute=None, year=None, quality="any"):
-    """Search the configured sources again only if their first result page misses the target.
+def find_releases(find, title, *, aliases=(), season=None, episode=None, absolute=None, year=None, quality="any", alternatives=False):
+    """Search the configured sources again only if their first page has no seeded match.
 
     A popular show's unqualified search often fills the result limit with newer episodes.
     More specific queries are retrieval hints. They never replace exact release validation.
@@ -129,15 +129,34 @@ def find_releases(find, title, *, aliases=(), season=None, episode=None, absolut
                       and _series(words(a), season) in names), None)
     if alternate:
         queries.append(alternate)
+    if alternatives and episode:
+        queries = [f"{title} S{season:02d}E{episode:02d}"]
+        if absolute:
+            queries.insert(0, f"{alternate or title} {absolute:02d}")
+            queries.append(f"{title} {absolute:02d}")
+        if alternate:
+            queries.append(alternate)
+    found = {}
     for query in dict.fromkeys(queries):
         if len(query) > 160:
             continue
-        ranked = _rank(find(query), *selector)
+        try:
+            rows = find(query)
+        except (Hold, OSError):
+            if not found:
+                raise
+            continue
+        ranked = _rank(rows, *selector)
         if quality != "any":
             ranked = [row for row in ranked if row["quality"] == quality]
-        if ranked:
-            return ranked
-    return []
+        if ranked and not alternatives and any(row.get("seeds") != 0 for row in ranked):
+            # Preserve unseeded matches as fallbacks after trying more specific queries.
+            ids = {row["id"] for row in ranked}
+            return sorted(ranked, key=lambda row: row.get("seeds") == 0) + [
+                row for ident, row in found.items() if ident not in ids]
+        for row in ranked:
+            found.setdefault(row["id"], row)
+    return list(found.values())
 
 
 def _rank(rows, names, season, episode, absolute, year):
@@ -159,7 +178,15 @@ def _rank(rows, names, season, episode, absolute, year):
         name = max((n for n in names if text == n or text.startswith(n + " ")), key=len, default=None)
         if not name:
             continue
-        match = _match(text[len(name):].strip(), season, episode, absolute, year)
+        suffix = text[len(name):].strip()
+        # A broadcast edition tag can precede the absolute episode. Keep the
+        # original listing intact for manifest validation and reject ranges.
+        tv_version = absolute is not None and suffix.startswith(("tv ver ", "tv version "))
+        if tv_version:
+            suffix = suffix.split(" ", 2)[2]
+            if not ABSOLUTE.match(suffix):
+                continue
+        match = _match(suffix, season, episode, absolute, year)
         if not match:
             continue
         identity, date, quality = match
@@ -168,6 +195,8 @@ def _rank(rows, names, season, episode, absolute, year):
         seeds = row.get("seeds", 0)
         details = [identity, quality if quality != "Unknown" else "Resolution unknown",
                    f"{seeds} seeder" + ("" if seeds == 1 else "s") if seeds else "No seeders reported"]
+        if tv_version:
+            details.append("TV version")
         choices[row["id"]] = dict(row, quality=quality, reason=" · ".join(details))
 
     if episode is None and absolute is None and not year and len(years) > 1:

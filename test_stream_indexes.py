@@ -34,6 +34,59 @@ class IndexTests(unittest.TestCase):
         self.streams = Streams(self.store, self.read)
         self.addCleanup(self.streams.indexes.pool.shutdown)
 
+    def test_provider_checks_only_contact_selected_index(self):
+        north = self.streams.add(SOURCE)
+        self.streams.add(dict(SOURCE, name="South", url="https://south.invalid/manifest.json"))
+        self.read.reset_mock()
+        self.read.return_value = data(RESULT)
+        rows = self.streams.index_items(dict(SERIES, index=north["id"]))
+        self.assertEqual([row["source"] for row in rows], ["North"])
+        self.read.assert_called_once()
+        self.assertTrue(self.read.call_args.args[0].startswith(BASE))
+
+    def test_languages_before_index_and_video_reads(self):
+        from stream_languages import preferences, save
+        from stream_choices import StreamChoices
+        prefs = preferences(self.store)
+        self.assertEqual(prefs, {"sub": "en", "dub": "en"})
+        self.streams.add(dict(SOURCE, name="Nika · PT"))
+        self.read.reset_mock()
+        self.assertEqual(self.streams.index_items(SERIES, prefs), [])
+        self.read.assert_not_called()
+        self.streams.add(dict(SOURCE, url="https://mixed.invalid/manifest.json"))
+        items = [dict(url=BASE + str(i) + ".mp4", name="Legendado") for i in range(8)]
+        items.extend([dict(url=BASE + "x.mp4", name="Sub"), dict(url=URL, name="Japanese audio / English sub")])
+        self.read.return_value = data(dict(streams=items))
+        choices = StreamChoices(self.streams)
+        self.addCleanup(choices.pool.shutdown)
+        with patch("stream_choices._probe", return_value=dict(ok=True, ms=1)) as probe:
+            match, = choices.find(SERIES, prefs)["rows"]
+            self.assertEqual(match["language"], "Sub")
+            self.assertEqual(self.streams.resolve(match["id"]), URL)
+            probe.assert_called_once()
+        save(self.store, dict(sub="off", dub="en"))
+        self.assertEqual(self.streams.index_items(SERIES, preferences(self.store)), [])
+        for value in (dict(sub="off", dub="off"), dict(sub="xx", dub="en"), dict(sub="es")):
+            with self.assertRaises(Hold):
+                save(self.store, value)
+
+    def test_wrong_language_tries_second_declared_route(self):
+        self.read.side_effect = [
+            data(dict(resources=["stream"], types=["series", "anime"], idPrefixes=["anilist"])),
+            data(dict(streams=[dict(url=URL, name="Portuguese Dub")])), data(RESULT)]
+        self.streams.add(SOURCE)
+        item, = self.streams.index_items(dict(SERIES, id=654321), dict(sub="off", dub="en"))
+        self.assertEqual(item["language"], "Dub")
+        self.read.assert_called_with(BASE + "stream/anime/anilist:654321:7.json", FEED_LIMIT)
+
+    def test_only_selected_captions_and_modes(self):
+        from stream_languages import select
+        tracks = (("a", "eng", "English"), ("b", "spa", "Spanish"))
+        prefs = dict(sub="es", dub="en")
+        self.assertEqual(select("English dub", tracks, prefs), ("Sub + Dub · ES/EN", tracks[1:]))
+        self.assertIsNone(select("English Sub / Portuguese Dub", (), prefs))
+        self.assertEqual(select("Dublado", (), dict(sub="off", dub="pt")), ("Dub · PT", ()))
+
     def test_mp4_same_origin_captions(self):
         self.streams.add(SOURCE)
         track = {"url": "https://cdn.invalid/film.vtt", "lang": "en"}
@@ -265,7 +318,7 @@ class IndexTests(unittest.TestCase):
 
         self.read.side_effect = fixture
         rows = self.streams.index_items(MOVIE)
-        self.assertEqual([r["source"] for r in rows], ["First", "Last"] * 4)
+        self.assertEqual([r["source"] for r in rows], ["First", "Last"] * 8)
         self.assertEqual(rows, self.streams.index_items(MOVIE))
         self.assertEqual(self.read.call_count, 6)
 

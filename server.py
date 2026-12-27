@@ -9,7 +9,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import media
+import episode_guide
+import audiobooks
 import tv
+import tv_hls
 import core
 import hls_relay
 import stream_client
@@ -51,6 +54,7 @@ class Server(ThreadingHTTPServer):
 
     def __init__(self, address, app):
         self.app = app
+        self.phone = tv_hls.PhoneSessions()
         self.access_host = access_host(address[0])
         super().__init__(address, Handler)
         self.hosts = {f"{host}:{port}" for host in ("localhost", "cuehouse.localhost", "127.0.0.1", "[::1]")
@@ -72,7 +76,7 @@ class Handler(BaseHTTPRequestHandler):
         self.sent = True
         self.send_response(status)
         self.send_header("Content-Type", mime)
-        artwork = self.path.startswith(("/image/", "/anime-cover/", "/screen-cover/", "/title-art/")) and mime.startswith("image/")
+        artwork = self.path.startswith(("/episode-art/", "/image/", "/anime-cover/", "/screen-cover/", "/title-art/")) and mime.startswith("image/")
         self.send_header("Cache-Control", "private, max-age=86400" if artwork else "no-store")
         if self.server.access_host and self.headers.get("Host") == self.server.access_host:
             self.send_header("Strict-Transport-Security", "max-age=31536000")
@@ -80,7 +84,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.send_header("Content-Security-Policy", "default-src 'self'; object-src 'none'; "
-                         "base-uri 'none'; frame-ancestors 'none'; form-action 'self'; "
+                         "base-uri 'none'; frame-src 'none'; frame-ancestors 'none'; form-action 'self'; "
                          "connect-src 'self'; media-src 'self' blob:")
         if length is not None:
             self.send_header("Content-Length", str(length))
@@ -137,6 +141,8 @@ class Handler(BaseHTTPRequestHandler):
                 body = json.loads(self.rfile.read(length))
                 require(isinstance(body, dict), "Send a JSON object.")
                 return self.send(app.action(path[5:], body))
+            if path == "/api/books" or path.startswith("/listen/"):
+                return audiobooks.serve(self, app, path, urllib.parse.parse_qs(u.query))
             if path in ASSETS:
                 asset = ASSETS[path]
                 return self.send(asset.read_bytes(), mimetypes.guess_type(asset)[0] or "application/octet-stream")
@@ -163,11 +169,25 @@ class Handler(BaseHTTPRequestHandler):
             track = re.fullmatch(r"/subtitle/([0-9a-f]{32})\.vtt", path)
             if track:
                 return self.send(subtitles.track(track[1]), "text/vtt; charset=utf-8")
+            still = re.fullmatch(r"/episode-art/([0-9a-f]{32})", path)
+            if still:
+                return self.send(*episode_guide.still(still[1]))
             if path == "/watch/sample":
                 return stream_client.video(self, "https://developer.mozilla.org/shared-assets/videos/flower.mp4")
             remote = re.fullmatch(r"/watch/([0-9a-f]{32})", path)
             if remote:
-                return stream_client.video(self, app.streams.resolve(remote[1]))
+                address = app.streams.resolve(remote[1])
+                if u.query.startswith("compat="):
+                    require(re.fullmatch(r"compat=[0-9]{1,6}(?:[.][0-9]+)?", u.query), "Invalid start")
+                    start = float(u.query[7:])
+                    require(start <= 604800 and not address.split("?")[0].lower().endswith(".m3u8"))
+                    require(media.SLOTS.acquire(timeout=0.2), "Both players are busy")
+                    try:
+                        with stream_client.encoder_input(address) as reader:
+                            return self.stream(reader, start, False, None, None)
+                    finally:
+                        media.SLOTS.release()
+                return stream_client.video(self, address)
             if path == "/api/queue":
                 return self.send(app.queue())
             if path == "/api/requests":
@@ -176,6 +196,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send([{"id": row["id"], "title": row["title"], "kind": row["kind"],
                                    "year": row["year"], "episode": row["episode"]}
                                   for row in app.library.values()])
+            phone = re.fullmatch(r"/phone/([0-9a-f]{32})/(index[.]m3u8|[0-9]{1,6}[.]ts)", path)
+            if phone:
+                entry = app.library.get(phone[1])
+                require(entry and re.fullmatch(r"(?:audio=\d{1,3})?(?:&?subtitle=\d{1,3})?", u.query),
+                        "Check the library item or tracks.")
+                info = app.probe(phone[1], entry["mtime"], entry["size"])
+                player = self.server.phone.get(entry, info, u.query)
+                if phone[2] == "index.m3u8":
+                    suffix = "?" + u.query if u.query else ""
+                    playlist = player.playlist().decode().replace(f"/tv/segment/{player.key}/", "")
+                    return self.send(playlist.replace(".ts\n", ".ts" + suffix + "\n").encode(),
+                                     "application/vnd.apple.mpegurl")
+                return self.send(player.segment(entry, int(phone[2][:-3])), "video/mp2t")
             match = re.fullmatch(r"/(api/probe|image|frame|play|stream|captions|download)/([0-9a-f]{32})", path)
             if not match or match[2] not in app.library:
                 return self.send({}, status=404)
@@ -218,10 +251,15 @@ class Handler(BaseHTTPRequestHandler):
                     require(params["height"] in (["360"], ["480"], ["720"], ["1080"]), "Invalid video height.")
                     height = int(params["height"][0])
                     require(height < (info.get("height") or 0), "Choose a smaller video size.")
+                subtitle = None
+                if "portable" in params:
+                    subtitle = next((s["index"] for s in info["subtitles"]
+                                     if s["language"] in ("en", "eng") and "Signs" not in s["label"]
+                                     and "Forced" not in s["label"]), None)
                 # A rapid seek may reach us while the last encoder is being reaped.
                 require(media.SLOTS.acquire(timeout=0.2), "Both players are busy")
                 try:
-                    return self.stream(f, start, info["copy"] and "encode" not in params, audio, height)
+                    return self.stream(f, start, info["copy"] and "encode" not in params, audio, height, subtitle)
                 finally:
                     media.SLOTS.release()
         except Hold as exc:
@@ -233,19 +271,19 @@ class Handler(BaseHTTPRequestHandler):
 
     do_HEAD = do_POST = do_GET = dispatch
 
-    def direct(self, f, size, filename=None):
+    def direct(self, f, size, filename=None, mime="video/mp4"):
         value = self.headers.get("Range")
         try:
             a, b = byte_range(value, size) if value else (0, size - 1)
         except ValueError:
-            return self.headers_for(416, "video/mp4", 0, {"Content-Range": f"bytes */{size}"})
+            return self.headers_for(416, mime, 0, {"Content-Range": f"bytes */{size}"})
         headers = {"Accept-Ranges": "bytes"}
         if value:
             headers["Content-Range"] = f"bytes {a}-{b}/{size}"
         remaining = b - a + 1
         if filename:
             headers["Content-Disposition"] = "attachment; filename*=UTF-8''" + urllib.parse.quote(filename)
-        self.headers_for(206 if value else 200, "application/octet-stream" if filename else "video/mp4",
+        self.headers_for(206 if value else 200, "application/octet-stream" if filename else mime,
                          remaining, headers)
         if self.command != "HEAD":
             f.seek(a)
@@ -256,11 +294,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(chunk)
                 remaining -= len(chunk)
 
-    def stream(self, f, start, copy, audio, height):
+    def stream(self, f, start, copy, audio, height, subtitle=None):
         self.headers_for(200, "video/mp4", None)
         if self.command == "HEAD":
             return
-        proc = media.stream(f, start, copy, audio, height)
+        proc = media.stream(f, start, copy, audio, height, subtitle)
         try:
             # A seek can close the browser socket before FFmpeg emits even its
             # first fragment. Watch both descriptors so the next seek has a slot.

@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 import sqlite3
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -24,7 +25,9 @@ from requests_db import Requests, rank, integer
 from picks import find_releases
 from stream_choices import StreamChoices
 import episode_guide
+import audiobooks
 import subtitles
+import stream_languages
 
 
 def now():
@@ -70,6 +73,7 @@ class Cuehouse:
         self.sources = Sources(self.store, adapters=ADAPTERS)
         self.streams = Streams(self.store, read_feed)
         self.directory = Directory(self.store)
+        self.streams.indexes.catalog = self.directory.anime_catalog
         self.stream_choices = StreamChoices(self.streams)
         self.q = Qbit()
         self.library = {}
@@ -111,12 +115,16 @@ class Cuehouse:
 
     def staged(self, j):
         display = j["title"].replace(".", " ").replace("_", " ")
+        if j.get("movieTitle"):
+            return dict(id=key(j["tag"]), path=self.incoming / j["tag"] / j["name"],
+                        title=j["movieTitle"], year=j.get("movieYear", ""), kind="Movie", episode="",
+                        mtime=j["created"], incoming=j["incoming"], size=j["size"], downloaded=True)
         if j.get("displayEpisode"):
             display = j["displayTitle"] + " " + j["displayEpisode"]
         ep = media.EP.search(display)
         series = display[:ep.start()].strip(" -") if ep else ""
         path = self.incoming / j["tag"] / j["name"]
-        return dict(id=key(j["tag"]), path=path, title=series or j["title"],
+        return dict(id=key(j["tag"]), path=path, downloaded=True, title=series or j["title"],
                     episode=ep[0].upper() if ep else "", kind="Series" if ep else "Movie",
                     year="", mtime=j["created"], incoming=j["incoming"], size=j["size"])
 
@@ -130,8 +138,17 @@ class Cuehouse:
             j["incoming"] = media.fingerprint(path.lstat())
             media.inspect(self.staged(j), verify=True)
             j["state"] = "Ready"
-        except Exception:
+            j.pop("verificationError", None)
+        except Exception as exc:
             j["state"] = "Held · media verification failed"
+            if isinstance(exc, Hold):
+                j["verificationError"] = str(exc)
+            elif isinstance(exc, subprocess.TimeoutExpired):
+                j["verificationError"] = "The decoder timed out."
+            elif isinstance(exc, subprocess.CalledProcessError):
+                j["verificationError"] = "The file could not be decoded completely."
+            else:
+                j["verificationError"] = "The file is missing, changed or unreadable."
         self.store.put("jobs", digest, j)
         self.requests.reconcile()
         self.refresh.set()
@@ -261,7 +278,7 @@ class Cuehouse:
                 self.search_cache[cache_key] = (now() + 90, rows)
         return rows
 
-    def find_episode(self, record):
+    def find_episode(self, record, alternatives=False):
         title, season, episode = record["title"], record["season"], record["episode"]
         year = record.get("seriesYear") or record.get("year")
         absolute = episode if season == 1 else None
@@ -293,7 +310,7 @@ class Cuehouse:
             elif match and match["season"] == season and match["episode"] == episode:
                 absolute = match.get("absolute", absolute)
         return find_releases(self.find, title, season=season, episode=episode, absolute=absolute,
-                             aliases=aliases, year=year, quality=record.get("quality", "any"))
+                             aliases=aliases, year=year, quality=record.get("quality", "any"), alternatives=alternatives)
 
     def picks(self, body, submit):
         title = body.get("title")
@@ -313,7 +330,7 @@ class Cuehouse:
             choices = find_releases(self.find, title, year=spec.get("year"))
         if submit:
             require(choices, "No exact release. Check the season or choose a source.")
-            return self.requests.create(spec, ranked=choices[:3])
+            return self.requests.create(spec, ranked=choices[:12])
         return self.remember(choices[:30])
 
     def source_action(self, route, ident, body):
@@ -357,8 +374,8 @@ class Cuehouse:
                 match = re.match(re.escape(words(show["title"])) + r" s(\d+)e(\d+)\b", title)
                 if match and int(match[1]) == show["season"] and int(match[2]) > show["after"]:
                     row["following"] = True
-        return dict(token=self.token, streams=self.stream_list(), scanned=self.scanned, library=[public(e) for e in self.library.values()],
-                    history=self.store.all("history"), saved=self.store.all("saved"), follows=follows, recent=recent,
+        return dict(token=self.token, bookCatalogs=audiobooks.catalog_names(), splitChecks=True, languages=stream_languages.preferences(self.store), streams=self.stream_list(), scanned=self.scanned, library=[public(e) for e in self.library.values()],
+                    collection=self.store.all("collection"), history=self.store.all("history"), saved=self.store.all("saved"), follows=follows, recent=recent,
                     feeds={i: dict({k: v for k, v in f.items() if k != "rows"}, count=len(f["rows"]))
                            for i, f in feeds.items()},
                     sources=self.sources.list(), requests=self.requests.list(),
@@ -369,7 +386,8 @@ class Cuehouse:
             return dict(state="Not configured", rows=[])
         with self.q.lock:
             self.q.login()
-            return dict(state="Connected", rows=[dict(title=label(j["name"]), state=label(j["state"]),
+            requests = {digest: job.get("request") for digest, job in self.store.all("jobs").items()}
+            return dict(state="Connected", rows=[dict(request=requests.get(j.get("hash")), title=label(j["name"]), state=label(j["state"]),
                         size=int(j["size"]), speed=int(j["dlspeed"]), progress=float(j["progress"]))
                         for j in self.q.jobs()])
 
@@ -422,6 +440,8 @@ class Cuehouse:
                     "Staging mount unavailable")
             j = dict(title=r["title"], request=request_id, name=name, size=size, tag=tag, created=now(),
                      state="Needs review · check client", episodeKey=identity)
+            if record.get("kind") == "movie":
+                j.update(movieTitle=record["title"], movieYear=record.get("year", ""))
             if display:
                 j.update(displayTitle=record["title"], displayEpisode=display)
             self.store.put("jobs", digest, j)
@@ -437,10 +457,17 @@ class Cuehouse:
 
     def action(self, route, body):
         ident = str(body.get("id", ""))
+        if route == "book_save":
+            require(type(body.get("saved")) is bool)
+            book = audiobooks.details(ident)[0] if body["saved"] else None
+            self.store.put("books", ident, book)
+            return dict(saved=body["saved"])
         if route in ("connection_status", "connection_test"):
             return connections.action(self, route, body)
         if route in ("tv_status", "tv_code", "tv_revoke"):
             return self.tv.action(route, body)
+        if route == "languages":
+            return stream_languages.save(self.store, body)
         if route == "stream_add":
             return self.streams.add(body)
         if route == "stream_refresh":
@@ -457,20 +484,48 @@ class Cuehouse:
             return self.directory.title_info(body)
         if route == "screen":
             return self.directory.screen(body.get("query"))
+        if route == "trending" and "days" in body:
+            return self.directory.top_ten(body.get("kind"), body["days"], self.recent()[:600])
         if route == "trending":
             return self.directory.trending(body.get("kind"))
         if route == "subtitles":
-            return subtitles.discover(body)
+            return subtitles.discover(body) if stream_languages.preferences(self.store)["sub"] == "en" else []
         if route == "episode_guide":
+            if "season" in body:
+                return episode_guide.television(body.get("id"), body.get("season"))
             return episode_guide.guide(body.get("id"))["episodes"]
         if route == "stream_choices":
-            return self.stream_choices.find(body)
+            return self.stream_choices.find(body, stream_languages.preferences(self.store))
         if route in ("picks", "download"):
             return self.picks(body, route == "download")
         if route == "search":
             return self.remember(self.find(body.get("query")))
         if route.startswith("source_"):
             return self.source_action(route, ident, body)
+        if route == "collect":
+            require(re.fullmatch(r"(?:tt)?[0-9]{1,16}", ident) and type(body.get("saved")) is bool,
+                    "Choose a catalog title.")
+            row = None
+            if body["saved"]:
+                title = body.get("title")
+                require(isinstance(title, str) and 1 <= len(title.strip()) <= 240 and title.isprintable(),
+                        "Check the title.")
+                poster = str(body.get("poster") or "")
+                row = dict(id=int(ident) if ident.isdigit() else ident, title=title, added=now(),
+                           poster=poster if re.fullmatch(r"/(?:screen|anime)-cover/[a-zA-Z0-9_.-]+", poster) else "",
+                           format="MOVIE" if body.get("movie") is True else "TV")
+            self.store.put("collection", ident, row)
+            return row or {}
+        if route == "batch":
+            episodes = body.get("episodes")
+            require(isinstance(episodes, list) and 1 <= len(episodes) <= 100, "Send up to 100 episodes.")
+            numbers = set(integer(n, 1, 9999, "episode") for n in episodes)
+            for episode in sorted(numbers):
+                spec = dict(title=body.get("title"), kind="episode", season=body.get("season"),
+                            episode=episode, animeId=body.get("animeId"), seriesYear=body.get("seriesYear"),
+                            bulk=True)
+                self.requests.create(spec)
+            return dict(count=len(numbers))
         if route == "request":
             return self.requests.create(body)
         if route in ("cancel_request", "retry_request"):

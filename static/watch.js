@@ -1,20 +1,57 @@
 'use strict'
 const charts={anime:'Top anime',series:'Top shows',movie:'Top movies'}
-const rankings=()=>Object.keys(charts).map(key=>`<div id="chart-${key}" class="chart"></div>`).join('')
-function startRankings(){
+const rankings=()=>Object.keys(charts).filter(k=>page()!=='home'||chartEnabled(k)).map(key=>`<div id="chart-${key}" class="chart"></div>`).join('')
+function homeCharts(){
+  if(!Object.keys(charts).some(chartEnabled))return '<section><a href="#settings">Show charts in Settings →</a></section>'
+  return `<section class="chart-header"><div class="heading"><h2>Top 10</h2>
+    <div class="chart-period" role="group" aria-label="Chart period">
+      <button data-days="7" aria-pressed="true">This week</button>
+      <button data-days="30" aria-pressed="false">This month</button>
+    </div></div><p class="soft">Daily AniList and Cinemeta rankings, boosted by matches in your feeds · Last 7 days.</p></section>
+    <div id="home-charts">${rankings()}</div>`
+}
+function startRankings(days=7){
+  const home=document.querySelector('#home-charts')
+  if(home){
+    const controls=document.querySelector('.chart-period')
+    controls.onclick=e=>{
+      const button=e.target.closest('[data-days]')
+      if(!button||button.getAttribute('aria-pressed')==='true')return
+      for(const item of controls.children)item.setAttribute('aria-pressed',String(item===button))
+      const count=Number(button.dataset.days)
+      document.querySelector('.chart-header p').textContent='Daily AniList and Cinemeta rankings, boosted by matches in your feeds · Last '+count+' days.'
+      home.innerHTML=rankings()
+      startRankings(count)
+    }
+  }
   studio.clear()
   for(const [kind,name] of Object.entries(charts)){
     const slot=$('#chart-'+kind)
     if(!slot)continue
     slot.innerHTML=section(name,'<div class="chart-wait" role="status" aria-label="Loading titles">'+ '<i></i>'.repeat(8)+'</div>')
-    api('trending',{kind}).then(rows=>{
+    api('trending',home?{kind,days}:{kind}).then(rows=>{
       if(!slot.isConnected)return
+      const hadTitles=rows.length>0
+      rows=rows.map((r,i)=>({...r,chartRank:i+1})).filter(r=>artwork(r))
+      slot.hidden=hadTitles&&!rows.length
+      if(home)rows=rows.slice(0,10)
       for(const r of rows)studio.set(String(r.id),r)
-      slot.innerHTML=rows.length?shelf(name,rows.map((r,i)=>`<div class="place"><span>${i+1}</span>${coverCard(r)}</div>`).join('')):chartEmpty(kind)
-    }).catch(()=>{if(slot.isConnected)slot.innerHTML=chartEmpty(kind)})
+      if(home)featureLane(home,kind,rows)
+      slot.innerHTML=rows.length?shelf(name,rows.map(r=>`<div class="place"><span>${r.chartRank}</span>${coverCard(r)}</div>`).join('')):chartEmpty(kind)
+    }).catch(()=>{if(slot.isConnected){slot.innerHTML=chartEmpty(kind);if(home)featureLane(home,kind,[])}})
   }
 }
 
+document.addEventListener('error',e=>{
+  if(!(e.target instanceof HTMLImageElement))return
+  const card=e.target.closest('.match-card')
+  if(!card)return
+  const place=card.closest('.place')
+  if(!place){card.classList.add('no-art');return}
+  const slot=place.closest('.chart')
+  place.remove()
+  if(slot&&!slot.querySelector('.place')){slot.hidden=true;slot.replaceChildren()}
+},true)
 let watch
 const sliceSize=40
 function leaveWatch(){
@@ -32,7 +69,7 @@ function showTitle(r,episode){
   if(search)params.set('from',search)
   if(search&&searchKind()!=='all')params.set('type',searchKind())
   if(episode)params.set('ep',episode)
-  location.hash='watch?'+params
+  location.hash=(serial(r)&&!episode?'title?':'watch?')+params
 }
 function libraryShow(e){
   const groups=new Map()
@@ -72,6 +109,11 @@ async function startWatch(ticket){
     }
     document.title=r.title+' · Cuehouse'
     const localEpisode=/^S(\d+)E(\d+)$/i.exec(entry?.episode)
+    if(page()==='watch'&&serial(r)&&!history.state?.fromSeries){
+      const playTitle=history.state?.playTitle
+      history.replaceState(null,'','#title?'+p)
+      history.pushState({fromSeries:true,playTitle},'','#watch?'+p)
+    }
     watch={r,params:p,language:'',quality:0,captionMode:'auto',autoNext:false}
     displaySeason(Number(p.get('s')||localEpisode?.[1]||-1),Number(p.get('ep')||localEpisode?.[2]))
     if(page()==='watch')related(watch)
@@ -123,20 +165,28 @@ async function related(w){
 }
 function displaySeason(number,preferred){
   const w=watch,{r,params}=w, options=optionsFor(r),series=serial(r)
-  const active=r.seasons?.find(s=>s.season===number)||r.seasons?.at(-1)
+  const active=r.seasons?.find(s=>s.season===number)||(page()==='title'?r.seasons?.find(s=>s.season>0):null)||r.seasons?.at(-1)
   const season=active?.season??(number>=0&&(r.aired==null&&r.episodes==null)?number:options.season)
   const local=series?items.filter(e=>e.kind==='Series'&&normalized(e.title)===normalized(options.title)&&Number(/^S(\d+)E/i.exec(e.episode)?.[1])===season):options.local
   const known=!!active||r.aired!=null||r.status==='FINISHED'&&r.episodes!=null
   const localNumbers=local.map(e=>Number(/E(\d+)$/i.exec(e.episode)?.[1])||0)
   const count=known?r.aired??r.episodes:Math.max(1,...localNumbers,Math.min(preferred||0,9999))
   const episodes=series?(active?.episodes||Array.from({length:Math.min(count,9999)},(_,i)=>i+1)):[]
-  const ep=episodes.includes(preferred)?preferred:episodes.at(-1)||0
+  const ep=episodes.includes(preferred)?preferred:(page()==='title'?episodes[0]:episodes.at(-1))||0
   Object.assign(w,{season,local,episodes,title:options.title})
   if(page()==='title'){
     w.ep=ep
     return renderTitle(w)
   }
-  const back=params.get('from')?searchHash(params.get('from'),params.get('type')):r.localId?'#library':'#home'
+  if(series&&typeof r.id==='string'){
+    api('episode_guide',{id:r.id,season}).then(guide=>{
+      if(watch!==w||w.season!==season)return
+      w.guide=guide
+      episodeList(w,Number($('#ranges')?.value||0))
+      episodeHeading(w)
+    }).catch(()=>{})
+  }
+  const back=series?'#title?'+params:params.get('from')?searchHash(params.get('from'),params.get('type')):r.localId?'#library':'#home'
   const sidebar=series?`<aside id="chapters">
     <div class="watch-heading"><h2>Episodes</h2><span>${episodes.length}</span></div>
     <div class="chapter-tools">
@@ -144,15 +194,18 @@ function displaySeason(number,preferred){
     `<label>Season <input id="choose-season" type="number" min="0" max="999" value="${season}" required></label>`}
     <input aria-label="Go to episode" inputmode="numeric" enterkeyhint="go" type="number" min="1" max="9999" placeholder="Find #" id="ep-number">
     ${episodes.length>sliceSize?`<select aria-label="Episode range" id="ranges">${Array.from({length:Math.ceil(episodes.length/sliceSize)},(_,i)=>`<option value="${i}">${episodes[i*sliceSize]} – ${episodes[Math.min(episodes.length,(i+1)*sliceSize)-1]}</option>`).join('')}</select>`:''}
-    <select id="watch-preference" aria-label="Preferred version"><option value="">Auto</option><option>Sub</option><option>Dub</option></select>
+    <select ${typeof r.id==='number'?'':'hidden'} id="watch-preference" aria-label="Preferred version"><option value="">Auto</option><option>Sub</option><option>Dub</option></select>
     </div><div id="episodes" role="group" aria-label="Episodes"></div>
     </aside>`:''
   teardownPlayer()
   main.innerHTML=`<div class="watch" id="watch-page">
     <div class="watch-title"><a href="${esc(back)}" aria-label="Go back">←</a><h1>${esc(r.title)}</h1>
     <button id="overview">${series?'Series':'Movie'} info</button></div>
+    <div class="collection-actions"></div>
     <div class="viewing">${sidebar}<article id="watch-center"></article><aside id="related" hidden></aside></div></div>`
+  collectionActions(w,$('.collection-actions'))
   $('#overview').onclick=()=>openOverview(w)
+  if(series)$('.watch-title a').onclick=e=>{e.preventDefault();openOverview(w)}
   if(active)$('#season-menu').onchange=e=>{displaySeason(Number(e.target.value));related(w)}
   if(series){
     $('#watch-preference').value=w.language
@@ -194,10 +247,13 @@ function episodeList(w,group){
   if($('#ranges'))$('#ranges').value=String(group)
   $('#episodes').innerHTML=w.episodes.slice(group*sliceSize,(group+1)*sliceSize).map(n=>{
     const e=w.local.find(v=>Number(/E(\d+)$/i.exec(v.episode)?.[1])===n)
-    const tag=e?(historyFor(e).done?'Watched':resume(e)?'Resume':'In library'):''
+    const tag=e?(historyFor(e).done?'Watched':resume(e)?'Resume':e.downloaded?'Downloaded':'In library'):''
+    const path=episodeName(w,n)&&w.guide[n].still
+    const thumb=/^\/episode-art\/[a-f0-9]{32}$/.test(path)?`<img loading="lazy" alt="" src="${esc(path)}">`:''
     return `<button data-ep="${n}" aria-label="Episode ${n}${tag?', '+tag:''}" aria-pressed="${n===w.ep}">
-      <span>${String(n).padStart(2,'0')}</span><em>${esc(episodeName(w,n)||'Episode '+n)}</em>${e?`<i title="${tag}" aria-label="${tag}"></i>`:''}${n===w.ep?'<b aria-hidden="true">▶</b>':''}</button>`
+      ${thumb}<span>${String(n).padStart(2,'0')}</span><em>${esc(episodeName(w,n)||'Episode '+n)}</em>${e?`<i title="${tag}" aria-label="${tag}"></i>`:''}${n===w.ep?'<b aria-hidden="true">▶</b>':''}</button>`
   }).join('')
+  for(const img of document.querySelectorAll('#episodes img'))img.onerror=()=>img.remove()
   const box=$('#episodes'),selected=box.querySelector('[aria-pressed=true]')
   if(selected)box.scrollTop=selected.offsetTop-box.offsetTop-(box.clientHeight-selected.clientHeight)/2
 }
@@ -209,7 +265,7 @@ function chooseEpisode(ep,autoplay){
   w.ep=ep
   w.params.set('s',season)
   if(ep)w.params.set('ep',ep)
-  history.replaceState(null,'','#watch?'+w.params)
+  history.replaceState({fromSeries:history.state?.fromSeries},'','#watch?'+w.params)
   episodeList(w,Math.max(0,Math.floor(pos/sliceSize)))
   const center=$('#watch-center')
   if(!ep&&series){center.innerHTML=empty('No episodes have aired yet.');return}
@@ -230,11 +286,11 @@ function chooseEpisode(ep,autoplay){
         <label><input type="checkbox" id="auto-next" ${w.autoNext?'checked':''}>Auto next</label></div>`:''}
       <button id="expand-watch" aria-pressed="false">Expand</button>
     </div>
-    <div class="servers">
-      <div class="watch-heading"><h2>Sources</h2><div id="download-choice"></div><button id="recheck" disabled>Checking…</button></div>
-      <div id="server-rows"></div><div class="server-status" role="status"></div>
-      <div id="ranking"></div>
-    </div>
+    <div class="watch-extras"><div id="download-choice"></div></div>
+    <details class="servers"><summary>Sources <span id="source-count"></span></summary>
+      <div class="watch-heading"><button id="recheck" disabled>Checking…</button></div>
+      <div id="provider-checks"></div><div id="server-rows"></div><div class="server-status" role="status"></div>
+    </details><div id="ranking"></div>
     ${r.nextAt&&r.nextEpisode?`<p class="schedule">Next release · Episode ${r.nextEpisode} · ${esc(date(r.nextAt))}</p>`:''}`
   episodeHeading(w)
   if(series){
@@ -256,7 +312,7 @@ function chooseEpisode(ep,autoplay){
   syncExpand()
   $('#recheck').onclick=()=>findOnline(session,true)
   if(library.length){
-    $('#download-choice').innerHTML=`<a class="button save-copy" href="/download/${esc(library[0].id)}" download>↓ Save file</a><span>In library · ${bytes(library[0].size)}</span>`
+    $('#download-choice').innerHTML=`<a class="button save-copy" href="/download/${esc(library[0].id)}" download>↓ Save file</a><span>${library[0].downloaded?'Downloaded to server':'In library'} · ${bytes(library[0].size)}</span>`
   }else findDownloads(session)
   if(autoplay&&matchMedia('(max-width:800px), (max-height:500px) and (pointer:coarse)').matches)center.scrollIntoView({block:'start'})
   findLocal(session)
@@ -265,6 +321,10 @@ function chooseEpisode(ep,autoplay){
 const isActive=s=>watch?.session===s
 async function findDownloads(s){
   const box=$('#download-choice'),rank=$('#ranking')
+  const existing=state.requests.find(r=>r.title===s.spec.title&&r.episode===s.spec.episode&&
+    r.season===s.spec.season&&Number(r.year||0)===Number(s.spec.year||0)&&
+    (!s.spec.animeId||r.animeId===s.spec.animeId)&&r.state!=='cancelled'&&r.state!=='ready')
+  if(existing){rank.innerHTML=requestResult(existing);return}
   box.innerHTML='<button id="best" disabled>Checking downloads…</button>'
   const best=$('#best')
   try{
@@ -280,7 +340,7 @@ async function findDownloads(s){
       return
     }
     rank.innerHTML='<p>No exact release for the server yet. Request it to keep checking your feeds.</p>'
-  }catch(e){if(!isActive(s))return;rank.innerHTML=`<p>${esc(e.message)}</p>`}
+  }catch(e){if(!isActive(s))return;rank.innerHTML=`<p>Downloads · ${esc(e.message)}</p>`}
   best.textContent='Request when available'
   best.disabled=false
   best.onclick=()=>sendBest(best,'request',{...s.spec,kind:s.spec.episode?'episode':'movie'})
@@ -289,7 +349,7 @@ async function findLocal(s){
   const anime=typeof watch.r.id==='number'
   const copies=await Promise.all(s.library.map(async entry=>{
     const info=await api('probe/'+entry.id).catch(()=>null)
-    const base={entry,source:'Library',quality:info?.height?info.height+'p':'',ok:!!info}
+    const base={entry,source:entry.downloaded?'Downloaded · Server':'Library',quality:info?.height?info.height+'p':'',ok:!!info}
     if(!info)return [{...base,error:'Could not open file'}]
     const jp=info.audio?.find(a=>['ja','jpn'].includes(a.language))
     const en=info.audio?.find(a=>['en','eng'].includes(a.language))
@@ -312,16 +372,21 @@ async function findOnline(s,refresh){
     const {animeId,seriesYear,...selection}=s.spec
     const payload={...selection,aliases:r.aliases||[],refresh}
     if(r.id)payload.id=r.id
-    const data=await api('stream_choices',payload)
-    s.online=data.rows.map(entry=>({...entry,entry}))
+    const data=state.splitChecks&&r.id?await checkProviders(s,payload):await api('stream_choices',payload)
+    if(data.rows!==s.online)s.online=data.rows.map(entry=>({...entry,entry}))
     s.message=data.message
+    if(s.online.length&&!s.online.some(row=>row.ok)){
+      const reasons=[...new Set(s.online.filter(row=>row.error).map(row=>row.source+' · '+row.error))]
+      if(reasons.length)s.message=reasons.join(' • ')
+    }
   }catch(e){s.message=e.message;s.online=[]}
   if(!isActive(s))return
   s.checking=false
+  s.refreshQuality?.()
   // An empty response can be a cold or slow index. Leave manual controls
   // available and retry once after the reader's five-second cooldown.
   clearTimeout(s.retryTimer)
-  s.rechecking=!refresh&&r.id&&!s.online.some(row=>row.ok)&&!s.local.length&&state.streams?.sources?.some(row=>row.kind==='index')
+  s.rechecking=!refresh&&r.id&&!s.online.length&&!s.library.length&&state.streams?.sources?.some(row=>row.kind==='index')
   if(s.rechecking)s.retryTimer=setTimeout(()=>{
     if(isActive(s)&&!s.current&&!s.checking)findOnline(s,true)
   },5200)
@@ -334,9 +399,9 @@ const hasVersion=(c,lang)=>(c.language||'').split(' · ')[0].split(' + ').includ
 function bestSource(s,lang=''){
   const available=sourcesFor(s).filter(c=>usable(s,c))
   const versions=available.filter(c=>lang?c.language===lang||hasVersion(c,lang):false)
-  const pool=versions.length?versions:available
-  const score=c=>(c.entry.kind!=='Stream'?100:0)+(c.language===lang&&lang?30:0)
-    +(c.captions?.some(isEnglishTrack)?12:0)+(hasVersion(c,'Sub')?4:0)
+  const pool=lang&&versions.length?versions:available
+  const score=c=>(c.entry.downloaded?200:0)+(c.entry.kind!=='Stream'?100:0)+(c.language===lang&&lang?30:0)
+    +(!watch.quality?Math.min(sourceHeight(c),1080)/40:0)+(c.captions?.length?12:0)+(hasVersion(c,'Sub')?4:0)
     +(watch.quality&&c.quality===watch.quality+'p'?20:0)
   return pool.slice().sort((a,b)=>score(b)-score(a))[0]
 }
@@ -369,12 +434,17 @@ function renderSources(s){
   recheck.textContent=busy?'Checking…':'↻ Recheck'
   const rows=sourcesFor(s)
   const box=$('#server-rows'),best=bestSource(s,watch.language)
+  $('#provider-checks').innerHTML=(s.checks||[]).map(c=>`<span class="${c.count?'ready':c.status==='Checking'?'pending':''}"><b>${esc(c.name)}</b> ${esc(c.status)}</span>`).join('')
+  const ready=rows.filter(c=>usable(s,c)).length
+  $('#source-count').textContent=busy?'Checking…':ready?ready+' available':'None available'
+  if(!busy&&!ready&&!s.rechecking)$('.servers').open=true
   const categories=[...new Set(rows.map(c=>c.language||'Video'))]
-  box.innerHTML=categories.map(lang=>`<div class="server-line"><strong>${esc(versionLabel(lang))}</strong><div>
+  box.innerHTML=categories.map(lang=>`<div class="server-line"><strong>${esc(watchVersion(lang))}</strong><div>
     ${rows.filter(c=>(c.language||'Video')===lang).map(c=>{
       const failed=!usable(s,c)
       const hint=failed?(c.error||'Playback failed'):c.ms!=null?'Response time · '+c.ms+' ms':'Local file'
-      const label=[c.source,c.quality!=='Unknown'?c.quality:'',failed?'Unavailable':c.ms!=null?c.ms+' ms':''].filter(Boolean)
+      const peers=rows.filter(row=>row.source===c.source&&row.language===c.language)
+      const label=[peers.length>1?c.source+' '+(peers.indexOf(c)+1):c.source,c.entry.kind==='Stream'?'Via VPN':'',c.measured?c.measured+'p':c.quality&&c.quality!=='Unknown'?c.quality+' listed':'',failed?'Unavailable':c.ms!=null?c.ms+' ms':''].filter(Boolean)
       return `<button data-source-key="${esc(choiceKey(c))}" title="${esc(hint)}" ${failed?'disabled':''} aria-pressed="${s.current===choiceKey(c)}">
         <span>${esc(label.shift())}</span>${label.length?`<em>${esc(label.join(' · '))}</em>`:''}</button>`
     }).join('')}</div></div>`).join('')
@@ -391,7 +461,7 @@ function renderSources(s){
   const status=$('.server-status')
   status.textContent=s.status||(busy?'Checking video sources…':s.rechecking?'Retrying shortly…':best?
     (best.entry.kind==='Stream'?'Ready to play.':'Ready from your library.'):(s.message||'No playable source found.'))
-  if(!busy&&best&&watch.language&&!rows.some(c=>hasVersion(c,watch.language)&&usable(s,c))){
+  if(typeof watch.r.id==='number'&&!busy&&best&&watch.language&&!rows.some(c=>hasVersion(c,watch.language)&&usable(s,c))){
     status.append(' '+watch.language+' unavailable for this episode.')
   }
   if(!busy&&!s.online.some(row=>usable(s,row))){
@@ -407,7 +477,7 @@ function renderSources(s){
   const prompt=$('#stage-prompt')
   if(!prompt)return
   if(!best||s.pending){
-    prompt.innerHTML=busy?'<span>Checking sources…</span>':s.rechecking?'<span>Checking for more sources…</span>':'<strong>No stream available</strong><span>Recheck sources or see download options below.</span>'
+    prompt.innerHTML=busy?'<span>Checking sources…</span>':s.rechecking?'<span>Checking for more sources…</span>':`<strong>No stream available</strong><span>See source details below or try another episode.</span>`
     return
   }
   if(s.autoplay)return playSource(s,best,resume(best.entry))
@@ -436,15 +506,17 @@ function playSource(s,c,start,paused=false){
       if($('#watch-preference'))$('#watch-preference').value=watch.language
       playSource(s,row,at,paused)
     },
-    subtitles:watch.r.id?()=>{
+    subtitles:watch.r.id&&(state.languages?.sub??'en')==='en'?(refresh)=>{
+      if(refresh)s.subtitleLookup=null
       const query={id:watch.r.id}
       if(s.spec.episode)Object.assign(query,{season:s.spec.season,episode:s.spec.episode})
       return s.subtitleLookup??=api('subtitles',query).catch(()=>[])
     }:null,
     onEnded:()=>{if(watch?.autoNext)next?.()},
-    onPlaying:()=>{
+    onPlaying:({height}={})=>{
       if(!isActive(s))return
-      s.status=['Playing',c.source,versionLabel(c.language)].filter(Boolean).join(' · ')
+      c.measured=height
+      s.status=['Playing',c.source,watchVersion(c.language),height?height+'p':''].filter(Boolean).join(' · ')
       s.failed.delete(c.entry.id)
       s.retry=null
       renderSources(s)

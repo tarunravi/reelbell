@@ -57,6 +57,19 @@ class TestDownloadLookup(unittest.TestCase):
         self.assertIn("Fixture", result["message"])
         self.app.search.assert_not_called()
 
+    def test_alias_retry_deduplicates_and_never_retries_a_write(self):
+        a = offer("One Piece 063 [1080p]")
+        b = dict(a, title="Alternate 063 [1080p]", route="other")
+        self.app.find_episode.side_effect = [[a], [a, b]]
+        self.app.preflight.side_effect = [Hold("Name mismatch"), {"ticket":"ok"}]
+        self.app.confirm.side_effect = Hold("Submission uncertain")
+        row = self.process(self.requests.create(self.spec))
+        self.app.confirm.assert_called_once_with("ok", row["id"])
+        self.app.confirm.reset_mock()
+        self.assertEqual(row["attempts"][0]["reason"], "Name mismatch")
+        self.assertEqual(row["state"], "review")
+        self.assertEqual(self.app.preflight.call_count, 2)
+
     def test_manual_requests_keep_explicit_year_and_ambiguity_checks(self):
         self.app.find_episode.return_value = [offer("Snow 1999 S01E01"), offer("Snow 2023 S01E01")]
         spec = dict(title="Snow", kind="episode", season=1, episode=1)
@@ -64,7 +77,7 @@ class TestDownloadLookup(unittest.TestCase):
         self.assertEqual(self.process(self.requests.create(dict(spec, year=2002)))["state"], "waiting")
         self.app.preflight.assert_not_called()
 
-    def test_series_and_preselected_results_skip_remapping(self):
+    def test_series_skips_remapping_and_ranked_failure_checks_alternates(self):
         self.process(self.requests.create(self.spec, parent="fixture"))
         self.app.recent.assert_called_once()
         self.app.search.assert_called_once_with(self.spec["title"])
@@ -72,7 +85,8 @@ class TestDownloadLookup(unittest.TestCase):
         row = offer("One Piece - 064 [1080p]")
         self.process(self.requests.create(dict(self.spec, episode=64), ranked=[row]))
         self.app.preflight.assert_called_once_with(row)
-        self.app.find_episode.assert_not_called()
+        self.app.find_episode.assert_called_once()
+        self.assertTrue(self.app.find_episode.call_args.kwargs["alternatives"])
 
 
 class TestCatalogPicks(unittest.TestCase):
@@ -125,13 +139,13 @@ class TestCatalogPicks(unittest.TestCase):
         self.assertEqual(row["title"], "One Piece S05E03 [1080p]")
         self.assertNotIn("route", row)
         self.assertEqual(self.app.picks(self.body, False), [row])
-        self.assertEqual(self.queries, ["One Piece", "One Piece 63", "One Piece S05E03"])
+        self.assertEqual(self.queries, ["One Piece", "One Piece 63", "One Piece S05E03", "One Piece 063"])
 
     def test_absolute_number_for_later_season(self):
         self.results["One Piece 1180"] = ["[Group] One Piece - 1180 [720p]", "One Piece - 1180.5"]
         row, = self.app.picks(dict(self.body, episode=1180), False)
         self.assertEqual(row["quality"], "720p")
-        self.assertEqual(self.queries, ["One Piece", "One Piece 1180"])
+        self.assertEqual(self.queries, ["One Piece", "One Piece 1180", "One Piece S23E25"])
 
     def test_other_cour_cannot_rewrite_explicit_season(self):
         self.guide["3"] = dict(seasonNumber=5, episodeNumber=3, absoluteEpisodeNumber=63)

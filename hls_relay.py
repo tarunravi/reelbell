@@ -107,11 +107,19 @@ def _playlist(ident, origin, url, depth):
 
 
 def check_playlist(ident, address):
-    """Validate the master and a media playlist. The player checks actual decoding."""
-    _, variants = _playlist(ident, address, address, 0)
+    """Check the first media segment too. Some working playlists return tiny error bodies."""
+    playlist, variants = _playlist(ident, address, address, 0)
     if variants:
-        _, nested = _playlist(ident, address, variants[0], 1)
+        playlist, nested = _playlist(ident, address, variants[0], 1)
         require(not nested)
+    token = next(line for line in playlist.decode().splitlines() if line.startswith("/hls/")).rsplit("/", 1)[1]
+    url, nested, _ = _route(ident, address, token)
+    require(not nested)
+    with stream_client.channel("segment", url=url) as (meta, source):
+        size = meta.get("size")
+        require(type(size) is int and 188 <= size <= MAX_BYTES)
+        sample = source.read(188)
+        require(len(sample) == 188 and not sample.lstrip().lower().startswith((b"<html", b"<!doctype", b'{"')))
 
 
 def serve(handler, streams, ident, token):

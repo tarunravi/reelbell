@@ -2,9 +2,12 @@
 
 A private movie and series library with one backend for the web app, command line and MCP. Cuehouse reads user-configured sources directly, monitors requests, checks files, controls its own transfers and plays local and online video. qBittorrent is the only external service needed for transfers. No indexer manager or separate movie, TV or playback server is required.
 
+**[Install Cuehouse, connect your agent and load private indexes](SYSTEM.md)** · Includes three system diagrams. Bring your own streaming indexes and download feeds.
+
 ## Apps and setup
 
 - Open the [web launcher](https://cuehouse.tarunravi.com/) after starting the private server. The public host serves a fixed set of static assets. It does not proxy your library.
+- [iPhone](ios/README.md) uses SwiftUI and AVKit for the server library and offline downloads.
 - [Mac](desktop/README.md) uses Blood for server and playback decisions with SwiftUI, WebKit and native keyboard controls.
 - [Roku](roku/README.md) uses a native SceneGraph player for library files. Install the [developer ZIP](https://cuehouse.tarunravi.com/cuehouse-roku.zip) and enable the [private TV gateway](TV.md) on a trusted LAN. TV pairing and playback use cleartext HTTP.
 - Open **Settings → Connections** to test the configured qBittorrent 5 Web UI, check VPN and feed health, or issue a short-lived TV pairing code. Keep the Web UI port separate from the torrent peer port. Change the client endpoint on the server while idle and restart to avoid redirecting an in-flight request.
@@ -140,3 +143,9 @@ node test_browser.cjs
 ```
 
 Tests generate synthetic media, use temporary storage and simulate feeds and transfers. They require FFmpeg with libx265 for the HEVC case. The DM Sans and Manrope fonts are bundled under the SIL Open Font License. See static/fonts for the license texts.
+
+## Saved titles and seasons
+
+Select **Add to library** from a catalog title to bookmark it on the server. Removing a saved title keeps downloaded files. **Download all** opens a season checklist. Confirm the episode count to request individual aired episodes. Existing files and active requests are skipped. Large selections are submitted in batches of 100. Keep the page open until the queue appears.
+
+The queue shows skipped release checks and the selected file. The worker checks up to twelve unique candidates before submitting one file. Automatic fallback stops before any uncertain client write. Transfers are limited to three concurrent jobs for season requests. Newly downloaded files appear as a separate playback source after verification. The player prefers that source by default.

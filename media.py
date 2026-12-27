@@ -230,11 +230,20 @@ def inspect(entry, verify=False):
                     direct=family == "mov" and copy and audio in ([], ["aac"]))
 
 
-def stream(f, start, copy, audio=None, height=None):
+def stream(f, start, copy, audio=None, height=None, subtitle=None):
     # Small fragments and a short lookahead get the first frames to the viewer
     # promptly without disabling B-frames or raising the stream bitrate sharply.
-    cmd = ["ffmpeg", "-nostdin", "-filter_threads", "2", *source(f, start), "-map", "0:v:0",
+    if isinstance(f, str):
+        require(re.fullmatch(r"http://127[.]0[.]0[.]1:[0-9]+/[a-f0-9]{48}", f), "Invalid encoder input")
+        inputs = ["-v", "error", "-protocol_whitelist", "http,tcp", "-format_whitelist", "mov",
+                  "-f", "mov", "-threads", "2", "-ss", str(start), "-i", f]
+    else:
+        inputs = source(f, start)
+    cmd = ["ffmpeg", "-nostdin", "-filter_threads", "2", *inputs, "-map", "0:v:0",
            "-map", "0:a:0?" if audio is None else f"0:a:{audio}"]
+    if subtitle is not None:
+        cmd += ["-map", f"0:s:{subtitle}", "-c:s", "mov_text", "-metadata:s:s:0", "language=eng",
+                "-disposition:s:0", "default"]
     scale = "scale=w='min(1920,iw)':h=-2"
     if height:
         require(height in (360, 480, 720, 1080), "Invalid video height.")
@@ -245,7 +254,7 @@ def stream(f, start, copy, audio=None, height=None):
              "-preset", "veryfast", "-threads", "3", "-rc-lookahead", "3", "-crf", "21", "-g", "48"])
     return subprocess.Popen(cmd + ["-c:a", "aac", "-ac", "2", "-movflags",
                             "frag_keyframe+empty_moov+default_base_moof", "-frag_duration",
-                            "400000", "-flush_packets", "1", "-f", "mp4", "pipe:1"], pass_fds=(f.fileno(),),
+                            "400000", "-flush_packets", "1", "-f", "mp4", "pipe:1"], pass_fds=() if isinstance(f, str) else (f.fileno(),),
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
 

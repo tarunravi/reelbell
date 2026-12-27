@@ -1,6 +1,7 @@
 """Private MP4 links and feed snapshots. Only a playback handler may resolve an item URL."""
 from itertools import islice
 import re
+import json
 import secrets
 import threading
 import urllib.parse as url
@@ -76,6 +77,41 @@ def _enclosures(body, endpoint):
     return results
 
 
+def _archive(read, address):
+    """Import explicitly numbered English MP4 episodes from a public Archive item."""
+    match = re.fullmatch(r"https://archive\.org/details/([a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99})/?", address)
+    require(match, "Enter an Internet Archive item page.")
+    ident = match[1]
+    try:
+        data = json.loads(read("https://archive.org/metadata/" + ident, FEED_LIMIT))
+        meta = data["metadata"]
+        title = _title(meta["title"])
+        host, folder = data["d1"], data["dir"]
+        require(title and meta.get("language") in ("eng", "en", "English"),
+                "This collection needs an English language tag and series title.")
+        # The VPN reader refuses redirects. Only accept an Archive storage host
+        # and the exact item directory from its metadata.
+        require(re.fullmatch(r"ia[0-9]+[.][a-z0-9-]+[.]archive[.]org", host))
+        require(re.fullmatch(r"/[0-9]+/items/" + re.escape(ident), folder))
+        entries = {}
+        for row in data["files"]:
+            path = row["name"]
+            if not path.lower().endswith(".mp4") or any(p in ("", ".", "..") for p in path.split("/")):
+                continue
+            codes = re.findall(r"(?i)\bS(?:eason\s*)?(\d{1,3})[ ._-]*E(?:pisode\s*)?(\d{1,4})\b", path)
+            if len(codes) != 1 or not re.fullmatch(r"\d{3,4}", str(row.get("height"))):
+                continue
+            season, episode = map(int, codes[0])
+            link = "https://" + host + folder + "/" + url.quote(path)
+            entries[link] = f"{title} S{season:02d}E{episode:02d} English Dub {row['height']}p"
+            if len(entries) >= MAX_ITEMS:
+                break
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise Hold("Invalid Archive collection metadata.") from None
+    require(entries, "No numbered MP4 episodes found.")
+    return entries
+
+
 def _summary(row):
     return dict(id=row["id"], name=row["name"], kind=row["kind"],
                 count=len(row["items"]), error=row["error"])
@@ -87,6 +123,8 @@ class Streams:
         self.read = read  # The caller supplies a VPN-only reader with public DNS checks and no redirects.
         self.lock = threading.Lock()
         self.refreshing = set()
+        from archive_search import ArchiveSearch
+        self.archive = ArchiveSearch(read)
         from stream_indexes import Indexes
         self.indexes = Indexes(self, FEED_LIMIT)
 
@@ -94,11 +132,12 @@ class Streams:
         return [_summary(row) for row in self.store.all("streams").values()]
 
     def items(self):
-        return [dict(id=ident, title=item["title"], source=row["name"], kind="Stream", episode="", year="")
+        return [dict(id=ident, title=item["title"], source=row["name"], kind="Stream", episode="", year="",
+                     **({"hls": True} if row["kind"] == "hls" else {}))
                 for row in self.store.all("streams").values() for ident, item in row["items"].items()]
 
-    def index_items(self, body):
-        return self.indexes.lookup(body)
+    def index_items(self, body, prefs=None, notes=None):
+        return self.indexes.lookup(body, prefs, notes)
 
     def current_index_items(self):
         return self.indexes.current()
@@ -108,7 +147,7 @@ class Streams:
         for row in self.store.all("streams").values():
             if ident in row["items"]:
                 return row["items"][ident]["url"]
-        link = self.indexes.resolve(ident)
+        link = self.archive.resolve(ident) or self.indexes.resolve(ident)
         if link:
             return link
         raise Hold("This video is no longer listed. Refresh your streams.")
@@ -116,7 +155,9 @@ class Streams:
     def _load(self, row):
         if row["kind"] == "index":
             return self.indexes.configure(row)
-        if row["kind"] == "video":
+        if row["kind"] == "archive":
+            entries = _archive(self.read, row["url"])
+        elif row["kind"] in ("video", "hls"):
             entries = {row["url"]: row["name"]}
         else:
             try:
@@ -144,8 +185,10 @@ class Streams:
         name = _title(body.get("name"))
         kind, address = body.get("kind"), body.get("url")
         require(name and len(name) <= 64, "Choose a short name without credentials or URLs.")
-        require(kind in ("feed", "video", "index"), "Choose a video feed, stream index or MP4 link.")
+        require(kind in ("feed", "video", "index", "hls", "archive"), "Choose a video feed, stream index, MP4 or HLS link.")
         _address(address)
+        if kind == "hls":
+            require(_address(address).path.lower().endswith(".m3u8"), "Use a direct HTTPS playlist ending in .m3u8.")
         if kind == "video":
             require(_mp4(address), "Use a direct HTTPS link ending in .mp4.")
         row = dict(id=secrets.token_hex(16), name=name, kind=kind, url=address)

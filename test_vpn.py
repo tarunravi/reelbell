@@ -62,6 +62,9 @@ class TestVPN(unittest.TestCase):
                     with self.assertRaises(Hold):
                         with stream_client.channel("video", url="https://public.invalid/video.mp4"):
                             self.fail()
+                    with self.assertRaises(Hold):
+                        with stream_client.channel("segment", url="https://public.invalid/video.ts"):
+                            self.fail()
             outbound.assert_not_called()
 
     def test_https_is_interface_bound(self):
@@ -170,7 +173,7 @@ class TestVPN(unittest.TestCase):
                       streamingEpisodes=[dict(site="Stream"), dict(site="Stream")])
         first = dict(id=10, title=dict(romaji="Orion"), isAdult=False, format="TV",
                      status="FINISHED", episodes=24, seasonYear=2024)
-        records = [movie, season, dict(movie, isAdult=True), first]
+        records = [dict(movie, isAdult=True), season, first]
         directory = stream_client.Directory(None)
         with patch("vpn_stream.request") as outbound:
             response = outbound.return_value.__enter__.return_value
@@ -181,6 +184,7 @@ class TestVPN(unittest.TestCase):
             original, sequel, film = rows
             self.assertEqual(original["aired"], 24)
             self.assertEqual(film["format"], "MOVIE")
+            self.assertTrue(film["adult"])
             self.assertEqual((sequel["episodes"], sequel["aired"], sequel["nextEpisode"]), (13, 12, 13))
             self.assertEqual((sequel["nextAt"], sequel["year"], sequel["season"]), (12345, 2026, "FALL"))
             self.assertEqual(sequel["aliases"], ["Orion 2nd Season", "Orion II"])
@@ -194,7 +198,7 @@ class TestVPN(unittest.TestCase):
             outbound.assert_called_once()
             self.assertEqual(outbound.call_args.args[0], "https://graphql.anilist.co/")
             query = json.loads(outbound.call_args.kwargs["body"])
-            self.assertIn("isAdult: false", query["query"])
+            self.assertNotIn("isAdult:", query["query"])
             self.assertEqual(query["variables"], {"q": "Orion"})
 
     def test_anime_no_guesses_for_unknown_dates_or_untrusted_art(self):
@@ -345,13 +349,13 @@ class TestVPN(unittest.TestCase):
             response.status = 200
             response.read.return_value = json.dumps({"data": {"Page": {"media": records}}}).encode()
             rows = directory.trending("anime")
-            self.assertEqual([r["id"] for r in rows], [42, 8])
+            self.assertEqual([r["id"] for r in rows], [1, 42, 8])
             self.assertEqual(rows[0]["poster"], "/anime-cover/bx42-cover.png")
             self.assertEqual(directory.trending("anime"), rows)
             outbound.assert_called_once()
             document = json.loads(outbound.call_args.kwargs["body"])["query"]
             self.assertIn("TRENDING_DESC", document)
-            self.assertIn("isAdult: false", document)
+            self.assertNotIn("isAdult:", document)
             self.assertNotIn("search:", document)
             response.getheader.return_value = "identity"
             response.headers.get_content_type.return_value = "image/png"
@@ -412,6 +416,64 @@ class TestVPN(unittest.TestCase):
             with self.assertRaises(Hold):
                 directory.trending("movie")
             self.assertEqual(upstream.call_count, 5)
+
+    def test_encoder_uses_vpn_ranges_and_closes_reader(self):
+        from http.client import HTTPConnection
+        from urllib.parse import urlsplit
+
+        @contextmanager
+        def channel(op, **params):
+            self.assertEqual(op, "video")
+            self.assertEqual(params["url"], "https://public.invalid/episode.mp4")
+            self.assertEqual(params["span"], "bytes=2-4")
+            yield dict(size=3, span="bytes 2-4/10"), io.BytesIO(b"xyz")
+
+        with patch("stream_client.channel", channel), stream_client.encoder_input(
+                "https://public.invalid/episode.mp4") as address:
+            url = urlsplit(address)
+            conn = HTTPConnection(url.hostname, url.port, timeout=2)
+            self.addCleanup(conn.close)
+            conn.request("GET", url.path, headers={"Range": "bytes=2-4"})
+            response = conn.getresponse()
+            self.assertEqual(response.status, 206)
+            self.assertEqual(response.read(), b"xyz")
+        with self.assertRaises(OSError):
+            conn.connect()
+
+    def test_chart_matches_distinct_feeds_and_exact_titles(self):
+        match = stream_client.Directory.chart_matches
+        rows = [dict(title="Pony", year=2025)]
+        releases = [dict(title="Pony.S09E01", source=name) for name in ("A", "A", "B")]
+        releases.extend([dict(title="Pony Club S09E01", source="C"),
+                         dict(title="Pony 2024", source="D"), dict(title="Pony 2025", source="E")])
+        self.assertEqual(match("series", rows, releases)[0]["feedCount"], 2)
+        self.assertEqual(match("movie", rows, releases)[0]["feedCount"], 1)
+        self.assertEqual(match("anime", rows, []), rows)
+
+    def test_top_ten_uses_one_snapshot_per_utc_day(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = Store(Path(root))
+            self.addCleanup(store.db.close)
+            directory = stream_client.Directory(store)
+            def rows(start):
+                return [dict(id=i, title=str(i)) for i in range(start, start + 12)]
+            with patch.object(directory, "trending") as current, patch("stream_client.time.time") as clock:
+                for day in (1, 20, 21, 30):
+                    clock.return_value = day * 86400
+                    current.return_value = rows(day)
+                    directory.top_ten("anime", 7)
+                clock.return_value = 31 * 86400
+                current.return_value = rows(30)
+                week = directory.top_ten("anime", 7)
+                month = directory.top_ten("anime", 30)
+                self.assertEqual(len(week), 10)
+                self.assertEqual(week[0]["id"], 30)
+                self.assertIn(21, [r["id"] for r in month])
+                self.assertNotIn(21, [r["id"] for r in week])
+                self.assertEqual(len(store.all("chart_days")["anime"]), 4)
+                self.assertIn(21, [r["id"] for r in directory.anime_catalog.known_rows()])
+                with self.assertRaises(Hold):
+                    directory.top_ten("anime", 0)
 
     def test_rankings_no_external_requests_without_tunnel(self):
         directory = stream_client.Directory(None)

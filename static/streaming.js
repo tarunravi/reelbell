@@ -25,11 +25,11 @@ function streamCollection(){
     <details class="stream-manage">
       <summary>Manage stream sources · ${sources.length}</summary>
       ${sources.map(s=>`<div class="line" data-source="${esc(s.id)}">
-        <div><strong>${esc(s.name)}</strong><p>${s.kind==='feed'?esc(s.count)+(s.count===1?' video':' videos')+' · RSS or Atom':s.kind==='index'?'Streaming index · on demand':'Direct MP4'}</p>
+        <div><strong>${esc(s.name)}</strong><p>${s.kind==='archive'?esc(s.count)+' episodes · Internet Archive':s.kind==='feed'?esc(s.count)+(s.count===1?' video':' videos')+' · RSS or Atom':s.kind==='index'?'Streaming index · on demand':s.kind==='hls'?'HLS playlist':'Direct MP4'}</p>
           ${s.error?`<p class="warning">${esc(s.error)}</p>`:''}
         </div>
         <div class="actions">
-          ${s.kind==='feed'?'<button data-stream="refresh">Refresh</button>':''}
+          ${['feed','archive'].includes(s.kind)?'<button data-stream="refresh">Refresh</button>':''}
           <button data-stream="remove" class="plain">Remove</button>
           <button data-stream="confirm" hidden>Confirm removal</button>
           <button data-stream="keep" class="plain" hidden>Keep</button>
@@ -38,26 +38,38 @@ function streamCollection(){
     </details>`
 }
 
+const streamLanguages={en:'English',es:'Spanish',pt:'Portuguese',fr:'French',de:'German',it:'Italian',ja:'Japanese',ko:'Korean',zh:'Chinese',hi:'Hindi',ru:'Russian',ar:'Arabic',ta:'Tamil',te:'Telugu',off:'Off'}
+function languageField(key,label){
+  const value=state.languages?.[key]??'en'
+  return `<label>${label}<select name="${key}">${Object.entries(streamLanguages).map(([code,name])=>
+    `<option value="${code}" ${code===value?'selected':''}>${name}</option>`).join('')}</select></label>`
+}
 function streaming(){
   return `<section id="streaming">
     <div class="heading">
       <div>
         <div class="byline"><small>Watch online</small><span id="stream-vpn" role="status">${statusPill('Checking VPN','pending')}</span></div>
         <h1>Online video</h1>
-        <p>Match streaming indexes, feeds and MP4 links to titles.</p>
+        <p>Online video and subtitles play inside Cuehouse through the server VPN. Playback stops if the VPN is unavailable. Cuehouse searches Internet Archive by title through the VPN alongside your configured sources.</p>
       </div>
       <div class="actions">
         <button data-stream="sample" title="Test the player with a short video">Test playback</button>
         <button class="primary" data-stream="add" aria-controls="stream-add" aria-expanded="false">＋ Add stream</button>
       </div>
     </div>
+    <form id="stream-languages" class="stack">
+      <h2>Stream languages</h2>
+      <p class="hint">For everyone on this server. Only check videos labeled with either language. Unlabeled videos are skipped.</p>
+      <div class="pair">${languageField('sub','Subtitles')}${languageField('dub','Dubbed audio')}</div>
+      <div class="actions"><button class="primary">Save languages</button><span role="status"></span></div>
+    </form>
     <form id="stream-add" class="stack" autocomplete="off" hidden>
       <div class="pair">
         <label>Name<input required name="name" maxlength="64" placeholder="My films"></label>
-        <label>Format<select name="kind"><option value="video">Direct MP4 link</option><option value="feed">RSS or Atom video feed</option><option value="index">Streaming index (Stremio)</option></select></label>
+        <label>Format<select name="kind"><option value="video">Direct MP4 link</option><option value="hls">HLS playlist</option><option value="feed">RSS or Atom video feed</option><option value="archive">Internet Archive series</option><option value="index">Streaming index (Stremio)</option></select></label>
       </div>
       <label>HTTPS address<input name="url" required type="url" maxlength="4096" spellcheck="false" placeholder="https://…" autocomplete="off"></label>
-      <p class="hint">Use a direct .mp4, a same-host MP4 feed or an HTTPS index ending in /manifest.json. Name episodes like “Orbit S01E02 Sub”. Indexes can return MP4 or HLS. They receive title IDs when you open the watch page.</p>
+      <p class="hint">For Archive series, use an archive.org/details/ item page with numbered English MP4 episodes. Otherwise use a direct .mp4 or .m3u8, a same-host MP4 feed or an HTTPS index ending in /manifest.json. Name episodes like “Orbit S01E02 English Sub”. Indexes can return MP4 or HLS. They receive title IDs when you open the watch page.</p>
       <p class="feedback warning" role="alert"></p>
       <div class="actions"><button class="primary">Save stream</button><button type="button" data-stream="cancel">Cancel</button></div>
     </form>
@@ -114,6 +126,20 @@ function renderSites(root,sites,checked,query){
 
 async function initStreaming(){
   const root=$('#streaming')
+  const languages=root.querySelector('#stream-languages')
+  const feedback=languages.querySelector('[role=status]')
+  languages.onchange=()=>{feedback.textContent=''}
+  languages.onsubmit=async event=>{
+    event.preventDefault()
+    event.stopPropagation()
+    const button=languages.querySelector('button')
+    button.disabled=true
+    try{
+      state.languages=await api('languages',Object.fromEntries(new FormData(languages)))
+      feedback.textContent='Languages saved'
+    }catch(error){feedback.textContent=error.message}
+    finally{button.disabled=false}
+  }
   const add=root.querySelector('#stream-add')
   const opener=root.querySelector('[data-stream=add]')
   const check=root.querySelector('[data-stream=check]')

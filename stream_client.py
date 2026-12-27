@@ -1,11 +1,13 @@
 """Only a local Unix socket can supply internet streams. Missing VPN means no playback."""
 import json
 import os
+import re
 import socket
 import threading
 import time
 from contextlib import contextmanager
 
+from manifest import words
 from services import Hold, key, require
 from vpn_stream import (COVER_FILE, COVER_LIMIT, GUIDE_LIMIT, RANGE, RANKING_KINDS, RANKING_SIZE,
                         SCREEN_ID, TITLE_ART, anime_id)
@@ -150,6 +152,50 @@ class Directory:
                 self.store.put("stream_directory", "last", cached)
             return dict(vpn=True, **cached)
 
+    @staticmethod
+    def chart_matches(kind, rows, releases):
+        """Count distinct enabled feeds once per title, regardless of release volume."""
+        if not releases:
+            return rows
+        names = [(words(r["title"]), r["source"]) for r in releases if r.get("source")]
+        ranked = []
+        for row in rows:
+            title = words(row["title"])
+            if kind == "movie":
+                marker = re.escape(str(row.get("year") or "unknown"))
+            else:
+                marker = r"(?:s\d{1,3}e\d{1,4}|\d{1,3}x\d{1,4})"
+            pattern = re.compile(r"^" + re.escape(title) + " " + marker + r"\b")
+            count = len({source for name, source in names if title and pattern.match(name)})
+            ranked.append(dict(row, feedCount=count) if count else row)
+        return ranked
+
+    def top_ten(self, kind, days, releases=()):
+        """Rank daily catalog snapshots by points, giving each UTC day equal weight."""
+        require(type(days) is int and days in (7, 30), "Choose a week or month.")
+        current = self.trending(kind)
+        day = int(time.time() // 86400)
+        catalog = self.anime_catalog if kind == "anime" else self.screen_catalog
+        with self.ranking_locks[kind]:
+            current = self.chart_matches(kind, current, releases)
+            history = self.store.all("chart_days").get(kind, {})
+            history = {d: rows for d, rows in history.items() if day - 30 < int(d) <= day}
+            if history.get(str(day)) != current:
+                history[str(day)] = current
+                self.store.put("chart_days", kind, history)
+            points, latest = {}, {}
+            for d in sorted(history, key=int):
+                if int(d) <= day - days:
+                    continue
+                for rank, row in enumerate(history[d][:RANKING_SIZE]):
+                    ident = row["id"]
+                    points[ident] = points.get(ident, 0) + RANKING_SIZE - rank + min(row.get("feedCount", 0), 3)
+                    latest[ident] = row
+            top = [latest[i] for i in sorted(points, key=points.get, reverse=True)[:10]]
+            with catalog.lock:
+                catalog.rankings[(kind, days)] = (time.monotonic(), top)
+            return top
+
     def trending(self, kind):
         require(kind in RANKING_KINDS, "Unknown ranking.")
         catalog = self.anime_catalog if kind == "anime" else self.screen_catalog
@@ -209,7 +255,10 @@ class Directory:
         with catalog.lock:
             row = next((r for r in catalog.known_rows() if r.get("id") == ident), None)
             require(row, "Search for this title again.")
-            kind = "anime" if catalog is self.anime_catalog else row["format"].lower()
+            if catalog is self.anime_catalog:
+                kind = "anime"
+            else:
+                kind = row["format"].lower()
         # Coalesce duplicate requests for the same title. Never hold the catalog
         # lock or block unrelated artwork while a provider request is in flight.
         token = key(ident)
@@ -245,3 +294,43 @@ class Directory:
             address = next((art[token] for _, _, art in self.details.values() if token in art), None)
         require(address, "Unknown title artwork.")
         return _poster("title_art", address=address)
+
+
+@contextmanager
+def encoder_input(url):
+    """Expose a single resolved VPN stream to FFmpeg for this playback only."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import secrets
+
+    path = "/" + secrets.token_hex(24)
+
+    class Reader(BaseHTTPRequestHandler):
+        timeout = 10
+
+        def log_message(self, *args):
+            pass
+
+        def headers_for(self, status, mime, size, headers=None):
+            self.send_response(status)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(size))
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
+            self.end_headers()
+
+        def do_GET(self):
+            if self.path != path:
+                return self.send_error(404)
+            try:
+                video(self, url)
+            except (Hold, OSError):
+                self.close_connection = True
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Reader) as server:
+        thread = threading.Thread(target=server.serve_forever, args=(0.1,), daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}{path}"
+        finally:
+            server.shutdown()
+            thread.join()

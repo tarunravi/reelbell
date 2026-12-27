@@ -38,6 +38,22 @@ SELECT = dict(id=12345, title="Blue Hill", season=2, episode=8)
 
 
 class GuideTests(unittest.TestCase):
+    def test_season_stills_and_dates(self):
+        meta = dict(TV_META, videos=[dict(name="Snow", season=n, number=2, tvdb_id=42,
+                     firstAired="2025-10-04T00:00:00Z", overview="A journey.") for n in (1, 2)])
+        with patch("episode_guide._cinemeta", return_value=dict(meta=meta)):
+            result = episode_guide.television(TV_META["id"], 2)
+        self.assertEqual(result["2"]["season"], 2)
+        self.assertEqual(result["2"]["date"], "2025-10-04")
+        self.assertNotIn("https", str(result))
+        token = result["2"]["still"].split("/")[-1]
+        with patch("stream_client.read_feed", return_value=b"not an image"):
+            with self.assertRaises(Hold):
+                episode_guide.still(token)
+        with patch("stream_client.read_feed", return_value=b"\xff\xd8\xffstill"):
+            self.assertEqual(episode_guide.still(token)[1], "image/jpeg")
+
+
     def setUp(self):
         self.patch = patch("stream_client.read_guide", return_value=encode(metadata()))
         self.read = self.patch.start()
@@ -125,10 +141,9 @@ class GuideTests(unittest.TestCase):
         feed.assert_not_called()
 
     @patch("stream_client.read_feed")
-    def test_missing_imdb_rejects_ambiguity_adult_mismatch_and_feed_failures(self, feed):
+    def test_missing_imdb_rejects_ambiguity_mismatch_and_feed_failures(self, feed):
         self.read.return_value = encode(television())
-        for candidates in ([TV_META, dict(TV_META, id="tt1111111")], [dict(TV_META, isAdult=True)],
-                           [dict(TV_META, genres=["Adult"])], [dict(TV_META, name=TV_TITLE+" II")],
+        for candidates in ([TV_META, dict(TV_META, id="tt1111111")], [dict(TV_META, name=TV_TITLE+" II")],
                            [dict(TV_META, id="tt33334216/other")]):
             feed.reset_mock()
             feed.return_value = encode(dict(metas=candidates))
@@ -137,7 +152,7 @@ class GuideTests(unittest.TestCase):
             self.assertEqual(feed.call_count, 1)
         for response in [encode(dict(meta=dict(TV_META, **fields))) for fields in (
                 dict(tvdb_id=1), dict(moviedb_id=None), dict(id="tt1111111"), dict(type="movie"),
-                dict(name="Other"), dict(isAdult=True))] + [TimeoutError(), b"invalid", b"x" * (1024**2 + 1)]:
+                dict(name="Other"), dict(genres="invalid"))] + [TimeoutError(), b"invalid", b"x" * (1024**2 + 1)]:
             feed.side_effect = [encode(dict(metas=[TV_META])), response]
             episode_guide._cache.clear()
             result = episode_guide.guide(180136)
@@ -186,6 +201,25 @@ class GuideTests(unittest.TestCase):
                 with self.assertRaises(Hold):
                     episode_guide.guide(ident)
             self.assertLessEqual(len(episode_guide._cache), 32)
+
+    def test_empty_guide_uses_bounded_kitsu_entry_only(self):
+        self.add_index("Kitsu", ["kitsu"])
+        self.add_index("Series", ["tt"])
+        self.read.return_value = encode(dict(metadata(), episodes={}))
+        entry = dict(id=12345, episodes=8, format="ONA", status="FINISHED")
+        catalog = self.sources.indexes.catalog = Mock(lock=threading.Lock())
+        catalog.known_rows.return_value = [entry]
+        notes = []
+        self.sources.index_items(dict(SELECT, season=1, episode=9), notes=notes)
+        self.assertIn("Kitsu · no compatible episode ID", notes)
+        self.sources.index_items(SELECT)
+        self.index.assert_not_called()
+        self.index.return_value = encode(dict(streams=[]))
+        notes.clear()
+        self.sources.index_items(dict(SELECT, season=1), notes=notes)
+        self.assertEqual(notes, ["Kitsu · no direct video", "Series · no compatible episode ID"])
+        self.index.assert_called_once()
+        self.assertTrue(self.index.call_args.args[0].endswith("/series/kitsu:54321:8.json"))
 
     def test_declared_routes_only(self):
         self.add_index("Default")

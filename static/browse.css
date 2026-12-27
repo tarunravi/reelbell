@@ -76,3 +76,18 @@
   #find svg{display:none}
   #find input{padding-left:8px}
 }
+
+@media(max-width:760px){
+  .find-page #find {
+    display:flex; flex-wrap:nowrap; align-items:center; padding:4px 6px 4px 14px;
+    border:0; border-radius:28px; background:#191e28; box-shadow:none;
+  }
+  .find-page #find:focus-within{background:#202833;box-shadow:none}
+  .find-page #find svg{display:block;width:19px;margin:0;color:var(--soft)}
+  .find-page #find:focus-within svg{color:var(--gold)}
+  .find-page #find input{appearance:none;-webkit-appearance:none;min-width:0;padding:0 6px;height:44px;box-shadow:none}
+  .find-page #find button{border:0;border-radius:22px;min-width:44px;padding-inline:14px}
+  .find-page #search-types{display:flex;gap:4px}
+  .find-page #search-types button{flex:1;padding-inline:4px;background:transparent;color:var(--soft);border:none}
+  .find-page #search-types button[aria-pressed=true]{background:#ffffff12;color:var(--paper)}
+}

@@ -21,6 +21,16 @@ def offer(title, ident="one", seeds=4):
 
 
 class TestPicks(unittest.TestCase):
+    def test_broadcast_version_absolute_episode(self):
+        title = "Winter Night (TV ver.) - 08 (WebDL 1280x720 AAC).mkv"
+        rows = [offer(title.replace("08", number), number, 16)
+                for number in ("08", "07", "08-12", "08.5", "08 S01E09", "08 batch")]
+        result, = rank_releases(rows, "Winter Night", season=1, episode=8, absolute=8)
+        self.assertEqual((result["title"], result["quality"]), (title, "720p"))
+        self.assertIn("TV version", result["reason"])
+        self.assertFalse(rank_releases(rows, "Winter Night", season=1, episode=8))
+        self.assertFalse(rank_releases(rows, "Winter Night"))
+
     def test_multiple_title_conventions(self):
         rows = [offer(title, str(i), i) for i, title in enumerate(EPISODES)]
         for row in rows:
@@ -91,6 +101,12 @@ class TestPicks(unittest.TestCase):
         searches.clear()
         self.assertFalse(find_releases(search, "One Piece", season=5, episode=4))
         self.assertEqual(searches, ["One Piece", "One Piece S05E04"])
+
+    def test_unseeded_results_keep_searching(self):
+        def search(query):
+            live = query == "Solstice 2026"
+            return [offer("Solstice 2026 1080p", "live" if live else "old", 9 if live else 0)]
+        self.assertEqual([r["id"] for r in find_releases(search, "Solstice", year=2026)], ["live", "old"])
 
     def test_movie_and_alias_search(self):
         def search(query):

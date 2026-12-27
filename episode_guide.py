@@ -52,10 +52,10 @@ def _cinemeta(path):
 
 
 def _catalog_item(row, kind):
-    if not isinstance(row, dict) or row.get("type") != kind or row.get("isAdult") or row.get("adult"):
+    if not isinstance(row, dict) or row.get("type") != kind:
         return False
     genres = row.get("genres", [])
-    return isinstance(genres, list) and not any(str(g).strip().casefold() == "adult" for g in genres)
+    return isinstance(genres, list)
 
 
 def _series(row, title):
@@ -138,6 +138,7 @@ def _parse(raw, ident, *, deadline=None):
         title = _title(names.get("en")) or _title(names.get("x-jat")) or _title(names.get("ja"))
         if title or absolute:
             episodes[key] = dict(title=title, season=season, episode=episode)
+            _details(episodes[key], row.get("image"), row.get("overview") or row.get("summary"), row.get("airDate"))
             if absolute:
                 episodes[key]["absolute"] = absolute
     result = dict(episodes=episodes, imdb=imdb, kitsu=_number(mappings.get("kitsu_id")))
@@ -201,3 +202,54 @@ def guide(ident, *, timeout=9):
                     result = _partial.get(ident)
     require(result, UNAVAILABLE)
     return deepcopy(result)
+
+
+# Episode stills use the same VPN-only reader as the guides. The client sees
+# opaque IDs, never an upstream address or an arbitrary image proxy.
+_stills = {}
+_STILL = re.compile(r"https://(?:artworks\.thetvdb\.com/banners/[A-Za-z0-9_/-]+|static\.tvmaze\.com/uploads/images/medium_landscape/\d+/\d+|episodes\.metahub\.space/tt\d+/\d+/\d+/w780)\.(?:jpg|png|webp)")
+
+
+def _details(row, image, overview, date):
+    from services import key
+    if isinstance(image, str) and _STILL.fullmatch(image):
+        token = key(image)
+        with _lock:
+            _stills[token] = image
+            if len(_stills) > 5000:
+                _stills.pop(next(iter(_stills)))
+        row["still"] = "/episode-art/" + token
+    if isinstance(overview, str):
+        row["overview"] = html.unescape(re.sub(r"<[^>]+>", "", overview[:1200])).strip()[:500]
+    if isinstance(date, str) and re.match(r"^\d{4}-\d\d-\d\d", date):
+        row["date"] = date[:10]
+    return row
+
+
+def still(token):
+    with _lock:
+        address = _stills.get(token)
+    require(address, UNAVAILABLE)
+    data = stream_client.read_feed(address, FEED_LIMIT)
+    if data.startswith(b"\xff\xd8\xff"):
+        return data, "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return data, "image/png"
+    require(data[:4] == b"RIFF" and data[8:12] == b"WEBP", UNAVAILABLE)
+    return data, "image/webp"
+
+
+def television(ident, season):
+    require(isinstance(ident, str) and re.fullmatch(r"tt\d{7,10}", ident) and
+            type(season) is int and 0 <= season <= 999, UNAVAILABLE)
+    meta = _cinemeta("meta/series/" + ident + ".json")["meta"]
+    require(meta.get("id") == ident and meta.get("type") == "series", UNAVAILABLE)
+    result = {}
+    for v in meta.get("videos", []):
+        n = _number(v.get("number"), 9999)
+        if n and v.get("season") == season:
+            show, ep = _number(meta.get("tvdb_id")), _number(v.get("tvdb_id"))
+            image = f"https://artworks.thetvdb.com/banners/episodes/{show}/{ep}.jpg" if show and ep else v.get("thumbnail")
+            result[str(n)] = _details(dict(title=_title(v.get("name")), season=season, episode=n),
+                                      image, v.get("overview"), v.get("firstAired"))
+    return result

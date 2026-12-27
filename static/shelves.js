@@ -27,10 +27,8 @@ function rail(title,rows,wide=false){
 let spotlights=[],spot=0
 function spotlight(){
   const e=spotlights[spot]
-  if(!e)return `<section class="hero welcome">
-    <img alt="" src="/courier.webp"><div class="copy">
-    <small>Welcome to Cuehouse</small><h1>${state.scanned?'What are we watching?':'Finding your movies and shows…'}</h1>
-    <div class="actions"><a class="button primary" href="#discover">Explore titles</a><a class="button" href="#connections">Set up server</a></div></div></section>`
+  if(!e&&!Object.keys(charts).some(chartEnabled))return '<section><h1>Browse titles</h1><a class="button" href="#discover">Discover</a></section>'
+  if(!e)return `<section id="premiere" class="hero" aria-label="Featured titles"><div class="copy"><small role="status">Loading the charts…</small></div></section>`
   const at=resume(e), series=e.kind==='Series'
   const title=String(e.title)
   return `<section class="hero" aria-label="Featured in your library">
@@ -62,7 +60,7 @@ function home(){
   return spotlight()+
     rail('Continue watching',watching,true)+
     (!watching.length?rail('Recently added',newest):'')+
-    rankings()+
+    homeCharts()+
     rail('My list',items.filter(e=>state.saved[e.id]).sort((a,b)=>state.saved[b.id]-state.saved[a.id]))+
     (watching.length?rail('Recently added',newest):'')+
     rail('Watch again',unique(items.filter(e=>historyFor(e).done)))+
@@ -73,7 +71,7 @@ function categoryTabs(){
     `<button data-category="${key}" aria-pressed="${key==='all'}">${name}</button>`).join('')}</div>`
 }
 function chartEmpty(kind){
-  return page()==='discover'?section(charts[kind],'<p>Titles unavailable right now. <a class="accent" href="#streaming">Check online video</a></p>'):''
+  return page()==='discover'?section(charts[kind],'<p>Titles unavailable right now. <a class="accent" href="#streaming">Check online video</a></p>'):section(charts[kind],'<p>Chart unavailable. <a href="#connections">Check connection</a></p>')
 }
 document.addEventListener('click',ev=>{
   const b=ev.target.closest('button')
